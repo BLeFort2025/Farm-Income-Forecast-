@@ -1,0 +1,26 @@
+# Python environments & caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Node / frontend build outputs
+frontend/node_modules/
+frontend/dist/
+npm-debug.log*
+
+# Raw downloaded datasets (~3.2 GB) & compiled DuckDB (>100 MB, distributed via GitHub Releases)
+data/raw/
+data/farm_income.duckdb
+data/farm_income.duckdb.*
+release_artifacts/
+
+# Local secrets & OS noise
+.env
+.env.*
+*.log
+.DS_Store
+Thumbs.db

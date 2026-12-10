@@ -1,0 +1,56 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  /* Official OFA Brand Identity Guidelines (2025) */
+  --ofa-crimson: #D7182A;
+  --ofa-valencia: #DC4949;
+  --ofa-bluewood: #334B58;
+  --ofa-bluewood-dark: #22343E;
+  --ofa-tulip: #ECA842;
+  --ofa-champagne: #EDE6DE;
+  --ofa-canvas: #FAF8F5;
+  --ofa-ink: #1A242B;
+  --ofa-muted: #5B6B76;
+  --ofa-comparator: #CBD5E1;
+  --ofa-border: #E2DBD2;
+}
+
+@layer base {
+  body {
+    font-family: 'Roboto', Arial, sans-serif;
+    color: var(--ofa-ink);
+    background-color: var(--ofa-canvas);
+    font-feature-settings: "tnum" on, "lnum" on;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: 'Montserrat', Arial, sans-serif;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Official OFA squircle icon badge (radius = 25% of width) */
+.ofa-squircle {
+  border-radius: 25%;
+}
+
+/* Subtle custom scrollbars for data drawers and tables */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: #F4EFE9;
+}
+::-webkit-scrollbar-thumb {
+  background: #C4BAB0;
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #334B58;
+}

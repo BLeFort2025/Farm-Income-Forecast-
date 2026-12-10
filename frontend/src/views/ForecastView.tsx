@@ -1,0 +1,1784 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import * as echarts from 'echarts';
+import {
+  TrendingUp,
+  SlidersHorizontal,
+  Download,
+  RotateCcw,
+  ShieldCheck,
+  AlertTriangle,
+  ChevronDown,
+  ChevronUp,
+  Activity,
+  Globe2,
+  Landmark,
+  Flame,
+  Info,
+} from 'lucide-react';
+import { DollarBasis } from '../types/api';
+import { apiGet, apiPostJson } from '../utils/api';
+import { EChart } from '../components/EChart';
+import { KpiCard } from '../components/KpiCard';
+import { OntarioEnterpriseStressPanel } from '../components/OntarioEnterpriseStressPanel';
+import { formatCurrency, formatPercent, OFA_COLORS } from '../utils/format';
+
+interface Props {
+  geo: string;
+  geoName: string;
+  basis: DollarBasis;
+}
+
+type MeasureKey = 'nci' | 'rni' | 'tni' | 'fcr' | 'opex';
+type SliderGroup = 'rates_fx' | 'inputs' | 'prices_trade' | 'toggles';
+type DrillTab = 'farm_types' | 'provinces' | 'counties';
+
+interface ShockParamsState {
+  horizon: 5 | 10;
+  anchor_mode: 'prospective_2026' | 'historical_2025_counterfactual';
+  shock_start_offset: 0 | 1;
+  interest_rate_bps: number;
+  fertilizer_pct: number;
+  fuel_pct: number;
+  heating_fuel_pct: number;
+  feed_pct: number;
+  labour_pct: number;
+  seed_pesticides_pct: number;
+  repairs_custom_pct: number;
+  grains_oilseeds_pct: number;
+  cattle_pct: number;
+  hogs_pct: number;
+  horticulture_greenhouse_pct: number;
+  dairy_pct: number;
+  poultry_eggs_pct: number;
+  us_export_tariff_pct: number;
+  china_export_tariff_pct: number;
+  canada_counter_tariff_pct: number;
+  counter_tariff_remission_active: boolean;
+  rate_path_mode: 'neutral_tp_blend' | 'spot_hold';
+  targeted_section338_active: boolean;
+  fx_usdcad_pct: number;
+  enable_brm_stabilizers: boolean;
+  enable_supply_managed_cop: boolean;
+  enable_hotelling_response: boolean;
+  enable_jorgenson_capex: boolean;
+}
+
+const DEFAULT_SHOCKS: ShockParamsState = {
+  horizon: 5,
+  anchor_mode: 'prospective_2026',
+  shock_start_offset: 1,
+  interest_rate_bps: 0,
+  fertilizer_pct: 0,
+  fuel_pct: 0,
+  heating_fuel_pct: 0,
+  feed_pct: 0,
+  labour_pct: 0,
+  seed_pesticides_pct: 0,
+  repairs_custom_pct: 0,
+  grains_oilseeds_pct: 0,
+  cattle_pct: 0,
+  hogs_pct: 0,
+  horticulture_greenhouse_pct: 0,
+  dairy_pct: 0,
+  poultry_eggs_pct: 0,
+  us_export_tariff_pct: 0,
+  china_export_tariff_pct: 0,
+  canada_counter_tariff_pct: 0,
+  counter_tariff_remission_active: true,
+  rate_path_mode: 'neutral_tp_blend',
+  targeted_section338_active: false,
+  fx_usdcad_pct: 0,
+  enable_brm_stabilizers: true,
+  enable_supply_managed_cop: true,
+  enable_hotelling_response: true,
+  enable_jorgenson_capex: true,
+};
+
+const MEASURE_LABELS: Record<MeasureKey, string> = {
+  nci: 'Net Cash Income (NCI)',
+  rni: 'Realized Net Income (RNI)',
+  tni: 'Total Net Income (TNI)',
+  fcr: 'Farm Cash Receipts (FCR)',
+  opex: 'Operating Expenses (OpEx)',
+};
+
+export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
+  const [params, setParams] = useState<ShockParamsState>(DEFAULT_SHOCKS);
+  const [activePresetId, setActivePresetId] = useState<string>('baseline_reset');
+  const [sliderGroup, setSliderGroup] = useState<SliderGroup>('inputs');
+  const [measure, setMeasure] = useState<MeasureKey>('nci');
+  const [drillTab, setDrillTab] = useState<DrillTab>('farm_types');
+  const [showMarkets, setShowMarkets] = useState<boolean>(true);
+  const [showValidation, setShowValidation] = useState<boolean>(false);
+
+  const [presets, setPresets] = useState<{ prospective: any[]; historical_counterfactuals: any[] }>({
+    prospective: [],
+    historical_counterfactuals: [],
+  });
+  const [markets, setMarkets] = useState<any>(null);
+  const [data, setData] = useState<any>(null);
+  const [loading, setLoading] = useState<boolean>(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    apiGet<any>('/api/forecast/presets').then(setPresets).catch(() => {});
+    apiGet<any>('/api/forecast/markets').then(setMarkets).catch(() => {});
+  }, []);
+
+  // Keep drillTab valid when switching geo
+  useEffect(() => {
+    if (drillTab === 'provinces' && geo !== 'CA') setDrillTab('farm_types');
+    if (drillTab === 'counties' && geo !== 'ON') setDrillTab('farm_types');
+  }, [geo, drillTab]);
+
+  // Debounced real-time simulation call (<40 ms server latency)
+  useEffect(() => {
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(() => {
+      setLoading(true);
+      apiPostJson<any>(
+        '/api/forecast/simulate',
+        {
+          ...params,
+          geo,
+          basis,
+          include_mc: true,
+          n_sims: 1000,
+        },
+        ctrl.signal
+      )
+        .then((res) => {
+          setData(res);
+          setError(null);
+        })
+        .catch((err) => {
+          if (err.name !== 'AbortError') setError(err.message);
+        })
+        .finally(() => setLoading(false));
+    }, 140);
+    return () => {
+      window.clearTimeout(timer);
+      ctrl.abort();
+    };
+  }, [geo, basis, params]);
+
+  const updateParam = <K extends keyof ShockParamsState>(key: K, val: ShockParamsState[K]) => {
+    setActivePresetId('custom');
+    setParams((prev) => ({ ...prev, [key]: val }));
+  };
+
+  const applyPreset = (preset: any) => {
+    setActivePresetId(preset.id);
+    setParams((prev) => ({
+      ...DEFAULT_SHOCKS,
+      horizon: prev.horizon,
+      ...(preset.params || {}),
+    }));
+  };
+
+  const resetAll = () => {
+    setActivePresetId('baseline_reset');
+    setParams((prev) => ({ ...DEFAULT_SHOCKS, horizon: prev.horizon }));
+  };
+
+  const handleDownloadCsv = async () => {
+    try {
+      const resp = await fetch('/api/forecast/export/csv', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...params, geo, basis, include_mc: false }),
+      });
+      if (!resp.ok) return;
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `ofa_farm_income_forecast_${geo}_${params.horizon}yr_${basis}.csv`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      // Ignore cancel
+    }
+  };
+
+  // =========================================================================
+  // CHART 1: Historical + Baseline vs Shocked Fan & Trajectory (Custom SVG Polygon)
+  // =========================================================================
+  const trajectoryOption = useMemo<echarts.EChartsCoreOption>(() => {
+    if (!data) return {};
+    const hist = (data.historical || []).filter((r: any) => r.year >= 2018);
+    const base = data.baseline_series || [];
+    const shock = data.shocked_series || [];
+    const mcS = data.mc_shocked || {};
+    const isZero = Boolean(data.is_zero_shock);
+    const isHistCf = data.anchor_mode === 'historical_2025_counterfactual';
+
+    // Stitch unified year axis
+    const histFiltered = isHistCf ? hist.filter((r: any) => r.year < 2025) : hist;
+    const years = [
+      ...histFiltered.map((r: any) => String(r.year)),
+      ...base.map((r: any) => String(r.year)),
+    ];
+    const hLen = histFiltered.length;
+
+    const histVals = [
+      ...histFiltered.map((r: any) => r[measure]),
+      ...base.map(() => null),
+    ];
+    const baseVals = [
+      ...histFiltered.map((_: any, i: number) => (i === hLen - 1 ? histFiltered[i][measure] : null)),
+      ...base.map((r: any) => r[measure]),
+    ];
+    const shockVals = [
+      ...histFiltered.map((_: any, i: number) => (i === hLen - 1 ? histFiltered[i][measure] : null)),
+      ...shock.map((r: any) => r[measure]),
+    ];
+
+    // Custom polygon points for P10–P90 and P25–P75 fan bands (handles positive & negative values cleanly!)
+    const p1090Pts: Array<[number, number, number]> = [];
+    const p2575Pts: Array<[number, number, number]> = [];
+    base.forEach((r: any, idx: number) => {
+      const m = mcS[String(r.year)]?.[measure] || mcS[r.year]?.[measure];
+      if (m) {
+        const xIdx = hLen + idx;
+        p1090Pts.push([xIdx, m.p10, m.p90]);
+        p2575Pts.push([xIdx, m.p25, m.p75]);
+      }
+    });
+
+    // Compute exact y-axis bounds including P10–P90 Monte Carlo bands (prevents top/bottom polygon clipping!)
+    const allNumeric: number[] = [];
+    for (const v of [...histVals, ...baseVals, ...(isZero ? [] : shockVals)]) {
+      if (typeof v === 'number' && Number.isFinite(v)) allNumeric.push(v);
+    }
+    for (const pt of p1090Pts) {
+      if (Number.isFinite(pt[1])) allNumeric.push(pt[1]);
+      if (Number.isFinite(pt[2])) allNumeric.push(pt[2]);
+    }
+    const rawMin = allNumeric.length ? Math.min(...allNumeric) : 0;
+    const rawMax = allNumeric.length ? Math.max(...allNumeric) : 1;
+    const span = Math.max(rawMax - rawMin, Math.abs(rawMax) * 0.15, 1);
+    const yMinPad = rawMin >= 0 ? Math.max(0, rawMin - span * 0.08) : rawMin - span * 0.10;
+    const yMaxPad = rawMax + span * 0.10;
+
+    const buildBandSeries = (
+      name: string,
+      pts: Array<[number, number, number]>,
+      fillColor: string,
+      swatchColor: string
+    ) => ({
+      name,
+      type: 'custom',
+      silent: true,
+      itemStyle: { color: swatchColor },
+      z: 1,
+      renderItem: (_params: any, api: any) => {
+        if (pts.length < 2) return null;
+        const upper = pts.map((p) => api.coord([p[0], p[2]]));
+        const lower = [...pts].reverse().map((p) => api.coord([p[0], p[1]]));
+        return {
+          type: 'polygon',
+          shape: { points: [...upper, ...lower] },
+          style: { fill: fillColor },
+        };
+      },
+      data: pts,
+    });
+
+    const series: any[] = [
+      buildBandSeries(
+        'P10–P90 Band',
+        p1090Pts,
+        isZero ? 'rgba(51, 75, 88, 0.11)' : 'rgba(215, 24, 42, 0.10)',
+        isZero ? 'rgba(51, 75, 88, 0.28)' : 'rgba(215, 24, 42, 0.28)'
+      ),
+      buildBandSeries(
+        'P25–P75 Core',
+        p2575Pts,
+        isZero ? 'rgba(51, 75, 88, 0.18)' : 'rgba(215, 24, 42, 0.17)',
+        isZero ? 'rgba(51, 75, 88, 0.52)' : 'rgba(215, 24, 42, 0.50)'
+      ),
+      {
+        name: 'StatCan Actual',
+        type: 'line',
+        data: histVals,
+        symbol: 'circle',
+        symbolSize: 6,
+        lineStyle: { color: '#64748B', width: 2.5 },
+        itemStyle: { color: '#64748B' },
+        z: 4,
+      },
+      {
+        name: 'Empirical Baseline',
+        type: 'line',
+        data: baseVals,
+        symbol: 'circle',
+        symbolSize: 6,
+        lineStyle: { color: OFA_COLORS.bluewood, width: isZero ? 3 : 2.2, type: isZero ? 'solid' : 'dashed' },
+        itemStyle: { color: OFA_COLORS.bluewood },
+        z: 5,
+      },
+    ];
+
+    if (!isZero) {
+      series.push({
+        name: 'Shocked Trajectory',
+        type: 'line',
+        data: shockVals,
+        symbol: 'circle',
+        symbolSize: 7,
+        lineStyle: { color: OFA_COLORS.crimson, width: 3.2 },
+        itemStyle: { color: OFA_COLORS.crimson },
+        z: 6,
+      });
+    }
+
+    // AAFC Pre-Shock National Benchmark diamond overlay (Canada NCI only)
+    if (data.aafc_benchmark && measure === 'nci' && !isHistCf) {
+      const idx26 = years.indexOf('2026');
+      if (idx26 >= 0) {
+        const aafcData = years.map((_, i) =>
+          i === idx26 ? data.aafc_benchmark.nci_2026_cad * (basis === 'real' ? base[0].deflator_to_2025 : 1) : null
+        );
+        series.push({
+          name: 'AAFC Pre-Shock (Dec 2025)',
+          type: 'scatter',
+          data: aafcData,
+          symbol: 'diamond',
+          symbolSize: 13,
+          itemStyle: { color: OFA_COLORS.tulip, borderColor: '#1A242B', borderWidth: 1.5 },
+          z: 8,
+        });
+      }
+    }
+
+    return {
+      tooltip: {
+        trigger: 'axis',
+        backgroundColor: '#FFFFFF',
+        borderColor: '#E2DBD2',
+        textStyle: { color: '#1A242B', fontSize: 12 },
+        formatter: (items: any[]) => {
+          if (!items?.length) return '';
+          const yr = items[0].axisValue;
+          const lines = [`<div style="font-weight:700;margin-bottom:4px">${yr} — ${MEASURE_LABELS[measure]}</div>`];
+          for (const it of items) {
+            if (it.seriesType === 'custom' || it.value === null || it.value === undefined) continue;
+            lines.push(
+              `<div style="display:flex;justify-content:space-between;gap:16px"><span>${it.marker}${it.seriesName}</span><strong>${formatCurrency(
+                Number(it.value)
+              )}</strong></div>`
+            );
+          }
+          const m = mcS[yr]?.[measure] || mcS[Number(yr)]?.[measure];
+          if (m) {
+            lines.push(
+              `<div style="margin-top:4px;padding-top:4px;border-top:1px solid #EDE6DE;font-size:11px;color:#5B6B76">MC P10–P90: ${formatCurrency(
+                m.p10
+              )} to ${formatCurrency(m.p90)}</div>`
+            );
+          }
+          return lines.join('');
+        },
+      },
+      legend: {
+        bottom: 0,
+        textStyle: { fontSize: 11, color: '#334B58' },
+        itemWidth: 14,
+        itemHeight: 8,
+      },
+      grid: { top: 20, left: 68, right: 24, bottom: 44 },
+      xAxis: {
+        type: 'category',
+        data: years,
+        axisLine: { lineStyle: { color: '#D8D0C5' } },
+        axisLabel: { color: '#334B58', fontWeight: 600, fontSize: 11 },
+      },
+      yAxis: {
+        type: 'value',
+        min: yMinPad,
+        max: yMaxPad,
+        axisLabel: {
+          color: '#5B6B76',
+          fontSize: 11,
+          formatter: (v: number) => formatCurrency(v),
+        },
+        splitLine: { lineStyle: { color: '#EFEAE3' } },
+      },
+      series,
+    };
+  }, [data, measure, basis]);
+
+  // =========================================================================
+  // CHART 2: 100%-Reconciled Shock Attribution Waterfall
+  // =========================================================================
+  const waterfallOption = useMemo<echarts.EChartsCoreOption>(() => {
+    if (!data?.waterfall?.length) return {};
+    // Keep start total, non-zero deltas, and end total
+    const raw: any[] = data.waterfall;
+    const steps = raw.filter(
+      (s, i) => i === 0 || i === raw.length - 1 || Math.abs(Number(s.value || 0)) >= 100_000
+    );
+
+    const shortWfLabel = (lbl: string) =>
+      lbl
+        .replace('Commodity Price / Yield', 'Price / Yield')
+        .replace('Export Tariffs (US / China)', 'Export Tariffs')
+        .replace('FX Receipts (Structural ERPT)', 'FX Receipts')
+        .replace('Supply-Managed COP', 'COP Offset')
+        .replace('Input Costs (Net Hotelling)', 'Input Costs')
+        .replace('Canada Counter-Tariffs', 'Counter-Tariffs')
+        .replace('FX Imported Inputs', 'FX Inputs')
+        .replace('Interest Rate Repricing', 'Interest')
+        .replace('BRM Stabilizers (Lagged)', 'BRM Lagged');
+
+    const labels = steps.map((s) => shortWfLabel(s.label));
+    const bases: number[] = [];
+    const barData: any[] = [];
+    let running = 0;
+
+    steps.forEach((s, idx) => {
+      const val = Number(s.value || 0);
+      if (idx === 0) {
+        running = val;
+        bases.push(0);
+        barData.push({
+          value: val,
+          label: { position: 'top' },
+          itemStyle: { color: OFA_COLORS.bluewood, borderRadius: [4, 4, 0, 0] },
+        });
+      } else if (idx === steps.length - 1) {
+        bases.push(0);
+        barData.push({
+          value: val,
+          label: { position: 'top' },
+          itemStyle: {
+            color: val < steps[0].value ? OFA_COLORS.crimson : OFA_COLORS.bluewood,
+            borderRadius: [4, 4, 0, 0],
+          },
+        });
+      } else {
+        const start = running;
+        const end = running + val;
+        running = end;
+        bases.push(Math.min(start, end));
+        const isBrmOrCop = s.label.includes('BRM') || s.label.includes('COP');
+        const color = isBrmOrCop
+          ? OFA_COLORS.tulip
+          : val >= 0
+          ? '#2D6A4F'
+          : OFA_COLORS.crimson;
+        barData.push({
+          value: Math.abs(val),
+          rawDelta: val,
+          label: { position: val < 0 ? 'bottom' : 'top', distance: 5 },
+          itemStyle: { color, borderRadius: [3, 3, 3, 3] },
+        });
+      }
+    });
+
+    return {
+      tooltip: {
+        trigger: 'axis',
+        axisPointer: { type: 'shadow' },
+        formatter: (items: any[]) => {
+          const bar = items.find((i) => i.seriesName === 'Impact');
+          if (!bar) return '';
+          const d = bar.data?.rawDelta !== undefined ? bar.data.rawDelta : bar.value;
+          const isTot = bar.dataIndex === 0 || bar.dataIndex === steps.length - 1;
+          return `<strong>${steps[bar.dataIndex]?.label || bar.name}</strong><br/>${formatCurrency(d, { signed: !isTot })}`;
+        },
+      },
+      grid: { top: 34, left: 68, right: 20, bottom: 64 },
+      xAxis: {
+        type: 'category',
+        data: labels,
+        axisLabel: { color: '#334B58', fontSize: 10, interval: 0, rotate: steps.length > 5 ? 16 : 0 },
+        axisLine: { lineStyle: { color: '#D8D0C5' } },
+      },
+      yAxis: {
+        type: 'value',
+        axisLabel: { color: '#5B6B76', fontSize: 11, formatter: (v: number) => formatCurrency(v) },
+        splitLine: { lineStyle: { color: '#EFEAE3' } },
+      },
+      series: [
+        {
+          name: 'Base',
+          type: 'bar',
+          stack: 'wf',
+          silent: true,
+          itemStyle: { color: 'transparent' },
+          data: bases,
+        },
+        {
+          name: 'Impact',
+          type: 'bar',
+          stack: 'wf',
+          barMaxWidth: 42,
+          labelLayout: { hideOverlap: true },
+          label: {
+            show: true,
+            fontSize: 10,
+            fontWeight: 700,
+            color: '#1A242B',
+            formatter: (p: any) => {
+              const d = p.data?.rawDelta !== undefined ? p.data.rawDelta : p.value;
+              const isTot = p.dataIndex === 0 || p.dataIndex === steps.length - 1;
+              return formatCurrency(d, { signed: !isTot });
+            },
+          },
+          data: barData,
+        },
+      ],
+    };
+  }, [data]);
+
+  // =========================================================================
+  // CHART 3: Solvency (DSCR) & Financial Distress Trajectory
+  // =========================================================================
+  const solvencyOption = useMemo<echarts.EChartsCoreOption>(() => {
+    if (!data?.baseline_series?.length) return {};
+    const yrs = data.baseline_series.map((r: any) => String(r.year));
+    const dscrBase = data.baseline_series.map((r: any) => r.dscr);
+    const dscrShock = data.shocked_series.map((r: any) => r.dscr);
+    const distBase = data.baseline_series.map((r: any) => r.distress_pct);
+    const distShock = data.shocked_series.map((r: any) => r.distress_pct);
+    const isZero = Boolean(data.is_zero_shock);
+
+    return {
+      tooltip: {
+        trigger: 'axis',
+        backgroundColor: '#FFFFFF',
+        borderColor: '#E2DBD2',
+      },
+      legend: { bottom: 2, itemGap: 10, textStyle: { fontSize: 10, color: '#334B58' } },
+      grid: { top: 26, left: 52, right: 54, bottom: 68 },
+      xAxis: {
+        type: 'category',
+        data: yrs,
+        axisLabel: { color: '#334B58', fontWeight: 600, fontSize: 11 },
+      },
+      yAxis: [
+        {
+          type: 'value',
+          name: 'DSCR (x)',
+          nameTextStyle: { color: '#334B58', fontSize: 10 },
+          axisLabel: { color: '#334B58', fontSize: 11, formatter: (v: number) => `${v.toFixed(1)}x` },
+          splitLine: { lineStyle: { color: '#EFEAE3' } },
+        },
+        {
+          type: 'value',
+          name: 'Distress %',
+          min: 0,
+          max: (val: { max: number }) => Math.max(25, Math.ceil(val.max / 10) * 10),
+          nameTextStyle: { color: OFA_COLORS.crimson, fontSize: 10 },
+          axisLabel: { color: OFA_COLORS.crimson, fontSize: 11, formatter: (v: number) => `${v}%` },
+          splitLine: { show: false },
+        },
+      ],
+      series: [
+        {
+          name: 'Baseline DSCR',
+          type: 'bar',
+          yAxisIndex: 0,
+          barMaxWidth: 24,
+          itemStyle: { color: 'rgba(51, 75, 88, 0.35)', borderRadius: [3, 3, 0, 0] },
+          data: dscrBase,
+          markLine: {
+            silent: true,
+            symbol: 'none',
+            lineStyle: { color: OFA_COLORS.tulip, type: 'dashed', width: 1.5 },
+            label: {
+              formatter: 'FFSC 1.1x Threshold',
+              position: 'insideStartTop',
+              fontSize: 10,
+              fontWeight: 600,
+              color: '#7A4B00',
+              backgroundColor: 'rgba(255,255,255,0.85)',
+              padding: [1, 4],
+            },
+            data: [{ yAxis: 1.1 }],
+          },
+        },
+        ...(!isZero
+          ? [
+              {
+                name: 'Shocked DSCR',
+                type: 'bar',
+                yAxisIndex: 0,
+                barMaxWidth: 24,
+                itemStyle: { color: OFA_COLORS.bluewood, borderRadius: [3, 3, 0, 0] },
+                data: dscrShock,
+              },
+            ]
+          : []),
+        {
+          name: 'Baseline Distress %',
+          type: 'line',
+          yAxisIndex: 1,
+          lineStyle: { color: '#64748B', width: 2, type: 'dashed' },
+          itemStyle: { color: '#64748B' },
+          data: distBase,
+        },
+        ...(!isZero
+          ? [
+              {
+                name: 'Shocked Distress %',
+                type: 'line',
+                yAxisIndex: 1,
+                symbolSize: 7,
+                lineStyle: { color: OFA_COLORS.crimson, width: 3 },
+                itemStyle: { color: OFA_COLORS.crimson },
+                data: distShock,
+              },
+            ]
+          : []),
+      ],
+    };
+  }, [data]);
+
+  // =========================================================================
+  // CHART 4: Drill-Down (14 Farm Types / 10 Provinces / Top Ontario Counties)
+  // =========================================================================
+  const drillChartOption = useMemo<echarts.EChartsCoreOption>(() => {
+    if (!data) return {};
+    const isZero = Boolean(data.is_zero_shock);
+
+    // Monotonic ranking: highest baseline at top under zero shock; dominant-sign impact at top under shock
+    const sortDrillRows = <T,>(items: T[], getVal: (item: T) => number): T[] => {
+      if (isZero) {
+        return [...items].sort((a, b) => getVal(a) - getVal(b));
+      }
+      const vals = items.map(getVal);
+      const minVal = vals.length ? Math.min(...vals) : 0;
+      const maxVal = vals.length ? Math.max(...vals) : 0;
+      const positiveDominant = maxVal > 0 && Math.abs(maxVal) > Math.abs(minVal);
+      return [...items].sort((a, b) =>
+        positiveDominant ? getVal(a) - getVal(b) : getVal(b) - getVal(a)
+      );
+    };
+
+    const buildDrillXAxis = (vals: number[]) => {
+      const allZero = vals.length > 0 && vals.every((v) => Math.abs(v) < 0.5);
+      return {
+        type: 'value' as const,
+        ...(allZero ? { min: -1000, max: 1000, interval: 1000 } : { splitNumber: 4 }),
+        axisLabel: {
+          color: '#5B6B76',
+          fontSize: 10,
+          hideOverlap: true,
+          formatter: (v: number) => formatCurrency(v),
+        },
+        splitLine: { lineStyle: { color: '#EFEAE3' } },
+      };
+    };
+
+    const formatSignedPp = (v: number | null | undefined): string => {
+      if (v === null || v === undefined || Number.isNaN(v)) return '—';
+      if (Math.abs(v) < 0.005) return '0 pp';
+      return `${v > 0 ? '+' : ''}${Number(v.toFixed(2))} pp`;
+    };
+
+    const formatPctSafe = (v: number | null | undefined, signed = false): string => {
+      if (v === null || v === undefined || Number.isNaN(v)) return '—';
+      if (Math.abs(v) < 0.005) return '0%';
+      return formatPercent(v, { signed, decimals: 2 });
+    };
+
+    if (drillTab === 'provinces' && data.provincial_comparison?.length) {
+      const getProvVal = (r: any) => Number(isZero ? r.cum_nci_baseline : r.cum_nci_delta) || 0;
+      const rows = sortDrillRows(data.provincial_comparison, getProvVal);
+      const vals = rows.map(getProvVal);
+      const horizonYrs = data.horizon || data.baseline_series?.length || 5;
+      return {
+        tooltip: {
+          trigger: 'axis',
+          axisPointer: { type: 'shadow' },
+          formatter: (items: any[]) => {
+            const it = items[0];
+            if (!it) return '';
+            const row = rows[it.dataIndex];
+            if (!row) return '';
+            if (isZero) {
+              return `<strong>${row.geo_name}</strong><br/>Baseline ${horizonYrs}-Yr Cumulative NCI: <strong>${formatCurrency(
+                row.cum_nci_baseline
+              )}</strong><br/>Baseline Peak Distress: ${formatPctSafe(row.yr_peak_distress_pct)}`;
+            }
+            return `<strong>${row.geo_name}</strong><br/>Baseline ${horizonYrs}-Yr Cumulative NCI: ${formatCurrency(
+              row.cum_nci_baseline
+            )}<br/>${horizonYrs}-Yr Cumulative NCI Δ: <strong>${formatCurrency(row.cum_nci_delta, {
+              signed: true,
+            })}</strong><br/>Peak Distress: ${formatPctSafe(row.yr_peak_distress_pct)} (${formatSignedPp(
+              row.yr_peak_distress_delta_pp
+            )})`;
+          },
+        },
+        grid: { top: 12, left: 16, right: 72, bottom: 28, containLabel: true },
+        xAxis: buildDrillXAxis(vals),
+        yAxis: {
+          type: 'category',
+          data: rows.map((r: any) => r.geo_name),
+          axisLabel: { color: '#1A242B', fontSize: 11, fontWeight: 600 },
+        },
+        series: [
+          {
+            type: 'bar',
+            barMaxWidth: 20,
+            data: rows.map((r: any) => {
+              const val = getProvVal(r);
+              return {
+                value: val,
+                itemStyle: {
+                  color: isZero
+                    ? OFA_COLORS.bluewood
+                    : val < 0
+                    ? OFA_COLORS.crimson
+                    : OFA_COLORS.bluewood,
+                  borderRadius: val < 0 ? [3, 0, 0, 3] : [0, 3, 3, 0],
+                },
+              };
+            }),
+            label: {
+              show: true,
+              position: 'right',
+              fontSize: 10,
+              fontWeight: 700,
+              color: '#1A242B',
+              formatter: (p: any) => formatCurrency(p.value, { signed: !isZero }),
+            },
+          },
+        ],
+      };
+    }
+
+    if (drillTab === 'counties' && data.ontario_county_impacts?.length) {
+      // Select top 16 Ontario counties (by baseline FCR under zero shock, or largest |NCI impact| under shock),
+      // then order monotonically by sign/magnitude for clean visual hierarchy
+      const getCountyVal = (r: any) => Number(isZero ? r.baseline_fcr : r.nci_delta) || 0;
+      const top16 = [...data.ontario_county_impacts]
+        .sort((a: any, b: any) =>
+          isZero ? b.baseline_fcr - a.baseline_fcr : Math.abs(b.nci_delta) - Math.abs(a.nci_delta)
+        )
+        .slice(0, 16);
+      const top = sortDrillRows(top16, getCountyVal);
+      const vals = top.map(getCountyVal);
+      const shortCounty = (name: string) =>
+        name
+          .replace(' Regional Municipality', ' (Reg. Mun.)')
+          .replace(' United Counties', ' (Utd. Cty.)')
+          .replace('Stormont, Dundas and Glengarry Counties', 'Stormont-Dundas-Glengarry')
+          .replace('Prescott and Russell (Utd. Cty.)', 'Prescott & Russell')
+          .replace('Leeds and Grenville (Utd. Cty.)', 'Leeds & Grenville')
+          .replace('Lennox and Addington County', 'Lennox & Addington')
+          .replace('Chatham-Kent Division', 'Chatham-Kent')
+          .replace(' County', '');
+
+      return {
+        tooltip: {
+          trigger: 'axis',
+          axisPointer: { type: 'shadow' },
+          formatter: (items: any[]) => {
+            const it = items[0];
+            if (!it) return '';
+            const row = top[it.dataIndex];
+            if (!row) return '';
+            const unpooled =
+              row.goat_share_pct != null || row.grape_share_pct != null
+                ? `<br/><span style="font-size:11px;color:#5B6B76">2021 Census Shares: Goats ${Number(
+                    row.goat_share_pct || 0
+                  ).toFixed(2)}% · Grapes ${Number(row.grape_share_pct || 0).toFixed(2)}%</span>`
+                : '';
+            if (isZero) {
+              return `<strong>${row.county} (${row.region})</strong><br/>Baseline FCR: <strong>${formatCurrency(
+                row.baseline_fcr
+              )}</strong><br/>2021 Census Operating Ratio: ${formatPctSafe(row.census_operating_ratio_pct)}${unpooled}`;
+            }
+            return `<strong>${row.county} (${row.region})</strong><br/>2021 Census Operating Ratio: ${formatPctSafe(
+              row.census_operating_ratio_pct
+            )}<br/>Baseline FCR: ${formatCurrency(
+              row.baseline_fcr
+            )}<br/>Est. Net Cash Impact: <strong>${formatCurrency(row.nci_delta, { signed: true })}</strong> (${formatPctSafe(
+              row.nci_delta_pct_of_fcr,
+              true
+            )} of FCR)${unpooled}`;
+          },
+        },
+        grid: { top: 12, left: 16, right: 72, bottom: 28, containLabel: true },
+        xAxis: buildDrillXAxis(vals),
+        yAxis: {
+          type: 'category',
+          data: top.map((r: any) => shortCounty(r.county)),
+          axisLabel: { color: '#1A242B', fontSize: 11, fontWeight: 600 },
+        },
+        series: [
+          {
+            type: 'bar',
+            barMaxWidth: 18,
+            data: top.map((r: any) => {
+              const val = getCountyVal(r);
+              return {
+                value: val,
+                itemStyle: {
+                  color: isZero
+                    ? OFA_COLORS.bluewood
+                    : val < 0
+                    ? OFA_COLORS.crimson
+                    : OFA_COLORS.bluewood,
+                  borderRadius: val < 0 ? [3, 0, 0, 3] : [0, 3, 3, 0],
+                },
+              };
+            }),
+            label: {
+              show: true,
+              position: 'right',
+              fontSize: 10,
+              fontWeight: 700,
+              color: '#1A242B',
+              formatter: (p: any) => formatCurrency(p.value, { signed: !isZero }),
+            },
+          },
+        ],
+      };
+    }
+
+    // Default: 14 ATDP Farm Types
+    const getFtVal = (r: any) => Number(isZero ? r.baseline_noi : r.noi_delta) || 0;
+    const fts = sortDrillRows(data.farm_type_impacts || [], getFtVal);
+    const vals = fts.map(getFtVal);
+    return {
+      tooltip: {
+        trigger: 'axis',
+        axisPointer: { type: 'shadow' },
+        formatter: (items: any[]) => {
+          const it = items[0];
+          if (!it) return '';
+          const row = fts[it.dataIndex];
+          if (!row) return '';
+          if (isZero) {
+            return `<strong>${row.farm_type}</strong><br/>Baseline NOI: <strong>${formatCurrency(
+              row.baseline_noi
+            )}</strong><br/>Baseline Revenue: ${formatCurrency(row.baseline_revenue)}`;
+          }
+          return `<strong>${row.farm_type}</strong><br/>Baseline NOI: ${formatCurrency(
+            row.baseline_noi
+          )}<br/>Shocked NOI Δ: <strong>${formatCurrency(row.noi_delta, { signed: true })}</strong> (${formatPctSafe(
+            row.noi_delta_pct,
+            true
+          )})<br/>BRM Offset: ${formatCurrency(row.brm_offset, { signed: true })}`;
+        },
+      },
+      grid: { top: 12, left: 16, right: 72, bottom: 28, containLabel: true },
+      xAxis: buildDrillXAxis(vals),
+      yAxis: {
+        type: 'category',
+        data: fts.map((r: any) => r.farm_type),
+        axisLabel: { color: '#1A242B', fontSize: 11, fontWeight: 600 },
+      },
+      series: [
+        {
+          type: 'bar',
+          barMaxWidth: 20,
+          data: fts.map((r: any) => {
+            const val = getFtVal(r);
+            return {
+              value: val,
+              itemStyle: {
+                color: isZero
+                  ? OFA_COLORS.bluewood
+                  : r.noi_delta < 0
+                  ? OFA_COLORS.crimson
+                  : '#2D6A4F',
+                borderRadius: val < 0 ? [3, 0, 0, 3] : [0, 3, 3, 0],
+              },
+            };
+          }),
+          label: {
+            show: true,
+            position: 'right',
+            fontSize: 10,
+            fontWeight: 700,
+            color: '#1A242B',
+            formatter: (p: any) => formatCurrency(p.value, { signed: !isZero }),
+          },
+        },
+      ],
+    };
+  }, [data, drillTab]);
+
+  const kpis = data?.kpis;
+  const boc = data?.boc_latest || markets?.boc_rates || {};
+  const agWage = data?.wages_context?.Agriculture;
+
+  return (
+    <div className="space-y-6">
+      {/* Top Forecast Command Banner */}
+      <div className="bg-white rounded-xl border border-[#E2DBD2] p-5 shadow-[0_1px_4px_rgba(26,36,43,0.04)] flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#D7182A]/10 text-[#D7182A] font-display font-bold text-[11px] uppercase tracking-wider">
+              <TrendingUp className="w-3.5 h-3.5" />
+              {geoName} · Empirical Forecast &amp; Shock Simulator
+            </span>
+            <span
+              className={`px-2 py-0.5 rounded-full text-[10px] font-display font-bold uppercase ${
+                params.anchor_mode === 'historical_2025_counterfactual'
+                  ? 'bg-[#ECA842]/25 text-[#7A4B00]'
+                  : 'bg-[#334B58]/10 text-[#334B58]'
+              }`}
+            >
+              {params.anchor_mode === 'historical_2025_counterfactual'
+                ? '2025 Historical Counterfactual Mode'
+                : `2026 Nowcast + ${params.horizon}-Yr Prospective Horizon`}
+            </span>
+          </div>
+          <h1 className="font-display font-extrabold text-xl text-[#1A242B]">
+            {data?.is_zero_shock
+              ? `${geoName} Farm Income Baseline: ${formatCurrency(kpis?.nowcast_2026_nci, { prose: true })} ${
+                  params.anchor_mode === 'historical_2025_counterfactual' ? 'Net Cash Income in 2025' : 'Projected Net Cash Income in 2026'
+                }`
+              : `${geoName} Shock Simulation (${data?.focus_year}): ${formatCurrency(kpis?.focus_year_nci_delta, {
+                  signed: true,
+                  prose: true,
+                })} Net Cash Income Impact`}
+          </h1>
+          <p className="text-xs text-[#5B6B76]">
+            Powered by Provincial-Summed Disciplined Bottom-Up OpEx (
+            {data?.validation?.opex_nowcast_oos_mape?.CA_BU_ProvSum_Disc_DecBoC != null
+              ? `${data.validation.opex_nowcast_oos_mape.CA_BU_ProvSum_Disc_DecBoC.toFixed(2)}% CA OOS MAPE`
+              : 'Live OOS Backtested'}
+            ), 2-Factor ARDL Interest Repricing (R² ={' '}
+            {data?.validation?.interest_2f_ardl_oos_mape?.CA_R2 != null
+              ? data.validation.interest_2f_ardl_oos_mape.CA_R2.toFixed(3)
+              : '—'}
+            ), 18-Sector Trade Engine, Q1–Q3 2026 Receipts, and 1,000-path vectorized Monte Carlo.
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {/* 5-Year vs 10-Year Horizon Toggle */}
+          <div className="inline-flex rounded-lg border border-[#E2DBD2] overflow-hidden bg-[#FAF8F5] text-xs">
+            <button
+              onClick={() => setParams((p) => ({ ...p, horizon: 5 }))}
+              className={`px-3 py-1.5 font-display font-bold transition-colors ${
+                params.horizon === 5 ? 'bg-[#334B58] text-white' : 'text-[#334B58] hover:bg-[#EDE6DE]/60'
+              }`}
+            >
+              {params.anchor_mode === 'historical_2025_counterfactual' ? '5-Yr (2025–2029)' : '5-Yr (2026–2030)'}
+            </button>
+            <button
+              onClick={() => setParams((p) => ({ ...p, horizon: 10 }))}
+              className={`px-3 py-1.5 font-display font-bold transition-colors ${
+                params.horizon === 10 ? 'bg-[#334B58] text-white' : 'text-[#334B58] hover:bg-[#EDE6DE]/60'
+              }`}
+            >
+              {params.anchor_mode === 'historical_2025_counterfactual' ? '10-Yr (2025–2034)' : '10-Yr (2026–2035)'}
+            </button>
+          </div>
+
+          <button
+            onClick={resetAll}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#E2DBD2] bg-white text-[#334B58] text-xs font-display font-bold hover:bg-[#FAF8F5]"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            Reset Shocks
+          </button>
+
+          <button
+            onClick={handleDownloadCsv}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#334B58] text-white text-xs font-display font-bold hover:bg-[#22343E]"
+          >
+            <Download className="w-3.5 h-3.5 text-[#ECA842]" />
+            Export CSV
+          </button>
+        </div>
+      </div>
+
+      {error && (
+        <div className="bg-[#D7182A]/10 border border-[#D7182A]/30 rounded-lg px-4 py-3 text-xs text-[#D7182A]">
+          Forecast engine error: {error}
+        </div>
+      )}
+
+      {/* Executive KPI Strip */}
+      {kpis && (
+        <div className={`grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 transition-opacity ${loading ? 'opacity-70' : 'opacity-100'}`}>
+          <KpiCard
+            label={params.anchor_mode === 'historical_2025_counterfactual' ? '2025 Baseline Anchor NCI' : '2026 Empirical Nowcast NCI'}
+            value={kpis.nowcast_2026_nci}
+            accent="bluewood"
+            subtitle={
+              params.anchor_mode === 'historical_2025_counterfactual'
+                ? data?.aafc_benchmark
+                  ? `AAFC 2025 Benchmark: ${formatCurrency(data.aafc_benchmark.nci_2025_cad)}`
+                  : `2025 RNI: ${formatCurrency(kpis.nowcast_2026_rni)}`
+                : data?.aafc_benchmark
+                ? `AAFC Pre-Shock (Dec 2025): ${formatCurrency(data.aafc_benchmark.nci_2026_cad)}`
+                : `2026 RNI: ${formatCurrency(kpis.nowcast_2026_rni)}`
+            }
+          />
+          <KpiCard
+            label={`Shocked NCI (${data.focus_year})`}
+            value={kpis.focus_year_nci_shocked}
+            yoyDiff={data.is_zero_shock ? null : kpis.focus_year_nci_delta}
+            yoyPct={data.is_zero_shock ? null : kpis.focus_year_nci_delta_pct}
+            accent={data.is_zero_shock ? 'neutral' : 'crimson'}
+            subtitle={data.is_zero_shock ? 'Adjust sliders or select a scenario preset' : `vs. ${formatCurrency(kpis.focus_year_nci_base)} baseline`}
+          />
+          <KpiCard
+            label={`${params.horizon}-Year Cumulative NCI`}
+            value={kpis.cum_nci_shocked}
+            yoyDiff={data.is_zero_shock ? null : kpis.cum_nci_delta}
+            accent="tulip"
+            subtitle={`Cum. RNI Δ: ${formatCurrency(kpis.cum_rni_delta, { signed: true })}`}
+          />
+          <KpiCard
+            label={`FFSC Financial Distress (${data.focus_year})`}
+            value={kpis.focus_distress_shocked_pct}
+            unit="percent"
+            yoyDiff={data.is_zero_shock ? null : kpis.focus_distress_delta_pp}
+            invertColors
+            accent={kpis.focus_distress_shocked_pct >= 15 ? 'crimson' : 'bluewood'}
+            subtitle={`DSCR: ${kpis.focus_dscr_shocked.toFixed(2)}x (Base ${kpis.focus_dscr_base.toFixed(2)}x)`}
+          />
+        </div>
+      )}
+
+      {/* Live Official Macro Rates + Optional USD-Normalized CBOT/CME Futures Bar */}
+      <div className="bg-white rounded-xl border border-[#E2DBD2] overflow-hidden">
+        <button
+          onClick={() => setShowMarkets((s) => !s)}
+          className="w-full px-4 py-2.5 bg-[#FAF8F5] flex items-center justify-between text-xs font-display font-bold text-[#334B58] hover:bg-[#EDE6DE]/60"
+        >
+          <span className="inline-flex items-center gap-2">
+            <Activity className="w-4 h-4 text-[#D7182A]" />
+            Live Macro Anchors (Bank of Canada Valet, StatCan LFS Wages, World Bank Pink Sheet &amp; Optional CBOT/CME Futures)
+          </span>
+          {showMarkets ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+        </button>
+
+        {showMarkets && (
+          <div className="p-4 space-y-3 border-t border-[#EDE6DE]">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs tabular-nums">
+              {[
+                {
+                  lbl: 'BoC Policy Rate',
+                  val: boc.V39079 ? `${boc.V39079.value.toFixed(2)}%` : '—',
+                  sub: data?.rate_path_telemetry?.fad_lag_adjusted
+                    ? 'Dec 9, 2026 FAD (+25 bps)'
+                    : boc.V39079?.date || '',
+                },
+                {
+                  lbl: 'Chartered Prime',
+                  val: boc.V80691311 ? `${boc.V80691311.value.toFixed(2)}%` : '—',
+                  sub: data?.rate_path_telemetry?.fad_lag_adjusted
+                    ? 'Policy + 220 bps (Eff. Dec 10)'
+                    : boc.V80691311?.date || '',
+                },
+                {
+                  lbl: '5Y GoC Bond',
+                  val: boc['BD.CDN.5YR.DQ.YLD'] ? `${boc['BD.CDN.5YR.DQ.YLD'].value.toFixed(2)}%` : '—',
+                  sub: data?.rate_path_telemetry?.target_5y_steady_pct
+                    ? `Steady ${data.rate_path_telemetry.target_5y_steady_pct.toFixed(2)}% · ${boc['BD.CDN.5YR.DQ.YLD']?.date || ''}`
+                    : boc['BD.CDN.5YR.DQ.YLD']?.date || '',
+                },
+                { lbl: 'USD / CAD Spot', val: boc.FXUSDCAD ? boc.FXUSDCAD.value.toFixed(4) : '—', sub: boc.FXUSDCAD?.date || '' },
+                {
+                  lbl: `${geoName} Ag Wage`,
+                  val: agWage ? `$${agWage.hourly_cad_2026.toFixed(2)}/hr` : '—',
+                  sub: agWage?.yoy_pct != null ? `${agWage.yoy_pct >= 0 ? '+' : ''}${agWage.yoy_pct}% YoY (LFS)` : 'StatCan LFS',
+                },
+                ...(markets?.world_bank || [])
+                  .filter((w: any) => w.commodity.includes('Urea'))
+                  .slice(0, 1)
+                  .map((w: any) => ({
+                    lbl: 'World Urea (Pink Sheet)',
+                    val: `$${Math.round(w.price_usd)}/t`,
+                    sub: `${w.yoy_pct >= 0 ? '+' : ''}${w.yoy_pct}% YoY · ${w.ref_date.slice(0, 7)}`,
+                  })),
+              ].map((m) => (
+                <div key={m.lbl} className="bg-[#FAF8F5] border border-[#EDE6DE] rounded-lg px-3 py-2">
+                  <div className="text-[10px] font-display font-bold uppercase text-[#5B6B76]">{m.lbl}</div>
+                  <div className="text-sm font-display font-extrabold text-[#1A242B] mt-0.5">{m.val}</div>
+                  <div className="text-[10px] text-[#64748B]">{m.sub}</div>
+                </div>
+              ))}
+            </div>
+
+            {markets?.futures?.length > 0 && (
+              <div>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                  <span className="text-[10px] font-display font-bold uppercase tracking-wider text-[#5B6B76]">
+                    Optional CBOT / CME / NYMEX Commodity Futures (USD-Normalized — USX Cents Automatically Converted)
+                  </span>
+                  <span className="text-[10px] text-[#64748B]">Source: Yahoo Finance Market Snapshot</span>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2 text-[11px] tabular-nums">
+                  {markets.futures.map((f: any) => (
+                    <div key={f.symbol} className="border border-[#EDE6DE] rounded-md px-2.5 py-1.5 bg-white">
+                      <div className="font-display font-bold text-[#334B58] truncate" title={f.name}>
+                        {f.name
+                          .replace(/CBOT |CME |NYMEX /g, '')
+                          .replace('ULSD Diesel / Heating Oil', 'ULSD Diesel')
+                          .replace(' Futures', '')}
+                      </div>
+                      <div className="font-display font-extrabold text-[#1A242B] mt-0.5">
+                        ${f.price_usd < 10 ? f.price_usd.toFixed(2) : f.price_usd.toFixed(2)}{' '}
+                        <span className="text-[10px] font-normal text-[#64748B]">{f.unit.replace('USD/', '/')}</span>
+                      </div>
+                      <div className={`text-[10px] font-semibold ${f.pct_change_1y >= 0 ? 'text-[#2D6A4F]' : 'text-[#D7182A]'}`}>
+                        {f.pct_change_1y >= 0 ? '+' : ''}
+                        {f.pct_change_1y}% 1Y
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Main Split Stage: Interactive Shock Controls (Left) + Core Charts (Right) */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+        {/* LEFT RAIL: Temporal-Safe Presets & Interactive Shock Sliders */}
+        <aside className="xl:col-span-4 bg-white rounded-xl border border-[#E2DBD2] shadow-[0_1px_4px_rgba(26,36,43,0.04)] overflow-hidden">
+          <div className="px-4 py-3 bg-[#334B58] text-white flex items-center justify-between">
+            <div className="flex items-center gap-2 font-display font-bold text-sm">
+              <SlidersHorizontal className="w-4 h-4 text-[#ECA842]" />
+              Real-Time Shock &amp; Policy Controls
+            </div>
+            <span className="text-[10px] uppercase tracking-wider bg-white/15 px-2 py-0.5 rounded font-semibold">
+              Live Sync
+            </span>
+          </div>
+
+          <div className="p-4 space-y-4">
+            {/* Temporal-Safe Scenario Presets */}
+            <div className="space-y-2">
+              <div className="text-[11px] font-display font-bold uppercase tracking-wider text-[#5B6B76]">
+                Prospective Q4 2026 / 2027+ Scenarios
+              </div>
+              <div className="grid grid-cols-1 gap-1.5">
+                {presets.prospective.map((p) => (
+                  <button
+                    key={p.id}
+                    onClick={() => applyPreset(p)}
+                    className={`text-left px-3 py-2 rounded-lg border transition-all text-xs ${
+                      activePresetId === p.id
+                        ? 'border-[#D7182A] bg-[#D7182A]/5 ring-1 ring-[#D7182A]/30'
+                        : 'border-[#EDE6DE] bg-[#FAF8F5] hover:border-[#334B58]'
+                    }`}
+                  >
+                    <div className="font-display font-bold text-[#1A242B] leading-snug">{p.title}</div>
+                    <div className="text-[11px] text-[#5B6B76] mt-0.5 leading-snug">{p.subtitle}</div>
+                  </button>
+                ))}
+              </div>
+
+              {presets.historical_counterfactuals.length > 0 && (
+                <div className="pt-2 border-t border-[#EDE6DE]">
+                  <div className="text-[11px] font-display font-bold uppercase tracking-wider text-[#7A4B00] mb-1.5">
+                    2025 Historical Counterfactual Benchmarks (Zero Double-Counting)
+                  </div>
+                  <div className="grid grid-cols-1 gap-1.5">
+                    {presets.historical_counterfactuals.map((p) => (
+                      <button
+                        key={p.id}
+                        onClick={() => applyPreset(p)}
+                        className={`text-left px-3 py-2 rounded-lg border transition-all text-xs ${
+                          activePresetId === p.id
+                            ? 'border-[#ECA842] bg-[#ECA842]/15 ring-1 ring-[#ECA842]'
+                            : 'border-[#EDE6DE] bg-[#FAF8F5] hover:border-[#ECA842]'
+                        }`}
+                      >
+                        <div className="font-display font-bold text-[#1A242B] leading-snug">{p.title}</div>
+                        <div className="text-[11px] text-[#5B6B76] mt-0.5 leading-snug">{p.subtitle}</div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Granular Slider Tabs */}
+            <div className="border-t border-[#EDE6DE] pt-3">
+              <div className="grid grid-cols-4 gap-1 bg-[#FAF8F5] p-1 rounded-lg border border-[#EDE6DE] text-[11px] font-display font-bold">
+                {[
+                  { id: 'inputs', label: 'Inputs', icon: Flame },
+                  { id: 'prices_trade', label: 'Prices/Tariffs', icon: Globe2 },
+                  { id: 'rates_fx', label: 'Rates/FX', icon: Landmark },
+                  { id: 'toggles', label: 'BRM/Policy', icon: ShieldCheck },
+                ].map((tab) => (
+                  <button
+                    key={tab.id}
+                    onClick={() => setSliderGroup(tab.id as SliderGroup)}
+                    className={`py-1.5 px-1 rounded-md transition-colors text-center ${
+                      sliderGroup === tab.id ? 'bg-[#334B58] text-white' : 'text-[#334B58] hover:bg-[#EDE6DE]/70'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="mt-3 space-y-3">
+                {sliderGroup === 'inputs' && (
+                  <>
+                    {[
+                      { k: 'fertilizer_pct' as const, label: 'Fertilizer & Lime', min: -40, max: 100 },
+                      { k: 'fuel_pct' as const, label: 'Machinery Fuel (Diesel)', min: -40, max: 100 },
+                      { k: 'heating_fuel_pct' as const, label: 'Heating Fuel & Utilities', min: -40, max: 100 },
+                      { k: 'feed_pct' as const, label: 'Commercial Feed', min: -40, max: 80 },
+                      { k: 'labour_pct' as const, label: 'Hired Labour / Wages', min: -20, max: 50 },
+                      { k: 'seed_pesticides_pct' as const, label: 'Seed & Pesticides', min: -30, max: 60 },
+                      { k: 'repairs_custom_pct' as const, label: 'Repairs & Custom Work', min: -25, max: 60 },
+                    ].map((s) => (
+                      <div key={s.k} className="space-y-1">
+                        <div className="flex justify-between text-xs">
+                          <span className="font-medium text-[#1A242B]">{s.label}</span>
+                          <span
+                            className={`font-display font-bold tabular-nums ${
+                              params[s.k] > 0 ? 'text-[#D7182A]' : params[s.k] < 0 ? 'text-[#2D6A4F]' : 'text-[#64748B]'
+                            }`}
+                          >
+                            {params[s.k] > 0 ? `+${params[s.k]}` : params[s.k]}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={s.min}
+                          max={s.max}
+                          step={1}
+                          value={params[s.k]}
+                          onChange={(e) => updateParam(s.k, Number(e.target.value))}
+                          className="w-full accent-[#D7182A] h-1.5 cursor-pointer"
+                        />
+                      </div>
+                    ))}
+                  </>
+                )}
+
+                {sliderGroup === 'prices_trade' && (
+                  <>
+                    <div className="text-[10px] font-display font-bold uppercase text-[#5B6B76]">
+                      Trade Policy &amp; Bilateral Tariffs
+                    </div>
+                    {[
+                      { k: 'us_export_tariff_pct' as const, label: 'U.S. Export Tariff (Blanket)', min: 0, max: 50 },
+                      { k: 'china_export_tariff_pct' as const, label: 'China Export Tariff (+New / -Relief)', min: -60, max: 100 },
+                      { k: 'canada_counter_tariff_pct' as const, label: 'Canada Input Counter-Tariff', min: 0, max: 50 },
+                    ].map((s) => (
+                      <div key={s.k} className="space-y-1">
+                        <div className="flex justify-between text-xs">
+                          <span className="font-medium text-[#1A242B]">{s.label}</span>
+                          <span
+                            className={`font-display font-bold tabular-nums ${
+                              params[s.k] > 0 ? 'text-[#D7182A]' : params[s.k] < 0 ? 'text-[#2D6A4F]' : 'text-[#64748B]'
+                            }`}
+                          >
+                            {params[s.k] > 0 ? `+${params[s.k]}` : params[s.k]}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={s.min}
+                          max={s.max}
+                          step={1}
+                          value={params[s.k]}
+                          onChange={(e) => updateParam(s.k, Number(e.target.value))}
+                          className="w-full accent-[#D7182A] h-1.5 cursor-pointer"
+                        />
+                      </div>
+                    ))}
+
+                    <div className="space-y-1.5 bg-[#FAF8F5] border border-[#EDE6DE] rounded-lg p-2.5 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-display font-bold text-[11px] text-[#334B58]">
+                          Counter-Tariff Sec. 3 Ag Remission (SOR/2026-235)
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => updateParam('counter_tariff_remission_active', true)}
+                          className={`px-2 py-1.5 rounded-md border font-display font-bold transition-colors ${
+                            params.counter_tariff_remission_active
+                              ? 'bg-[#334B58] text-white border-[#334B58]'
+                              : 'bg-white text-[#334B58] border-[#D8D0C5] hover:bg-[#EDE6DE]/60'
+                          }`}
+                        >
+                          Active (to Jun 2028)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => updateParam('counter_tariff_remission_active', false)}
+                          className={`px-2 py-1.5 rounded-md border font-display font-bold transition-colors ${
+                            !params.counter_tariff_remission_active
+                              ? 'bg-[#D7182A] text-white border-[#D7182A]'
+                              : 'bg-white text-[#334B58] border-[#D8D0C5] hover:bg-[#EDE6DE]/60'
+                          }`}
+                        >
+                          Expired (Jul 2028)
+                        </button>
+                      </div>
+                      <p className="text-[10px] text-[#5B6B76] leading-snug">
+                        0% surtax on fertilizer, seed, pesticides &amp; vet meds. Active waivers (25-0466C) shield OEM harvesting parts &amp; ag cartons/bags; steel fencing, barn repairs &amp; U.S. trailers (8716.39 CapEx) remain unremitted.
+                      </p>
+                    </div>
+
+                    <label className="flex items-start gap-2 bg-[#FAF8F5] border border-[#EDE6DE] rounded-lg p-2.5 text-xs cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={params.targeted_section338_active}
+                        onChange={(e) => updateParam('targeted_section338_active', e.target.checked)}
+                        className="accent-[#D7182A] mt-0.5"
+                      />
+                      <span>
+                        <strong className="text-[#1A242B]">Targeted 2026 U.S. Section 338 Proclamations (50%)</strong>
+                        <span className="block text-[11px] text-[#5B6B76]">
+                          Floriculture, Dairy blend, Goat dairy, Honey, Distillery corn &amp; Specialty grapes (live DuckDB bases).
+                        </span>
+                      </span>
+                    </label>
+
+                    <div className="text-[10px] font-display font-bold uppercase text-[#5B6B76] pt-2 border-t border-[#EDE6DE]">
+                      Commodity Farm-Gate Price / Yield Shocks
+                    </div>
+                    {[
+                      { k: 'grains_oilseeds_pct' as const, label: 'Grains & Oilseeds', min: -40, max: 40 },
+                      { k: 'cattle_pct' as const, label: 'Cattle & Calves', min: -40, max: 40 },
+                      { k: 'hogs_pct' as const, label: 'Hogs & Pork', min: -40, max: 40 },
+                      { k: 'horticulture_greenhouse_pct' as const, label: 'Horticulture & Greenhouse', min: -40, max: 40 },
+                      { k: 'dairy_pct' as const, label: 'Dairy (Raw Milk)', min: -20, max: 25 },
+                      { k: 'poultry_eggs_pct' as const, label: 'Poultry & Eggs', min: -20, max: 25 },
+                    ].map((s) => (
+                      <div key={s.k} className="space-y-1">
+                        <div className="flex justify-between text-xs">
+                          <span className="font-medium text-[#1A242B]">{s.label}</span>
+                          <span
+                            className={`font-display font-bold tabular-nums ${
+                              params[s.k] < 0 ? 'text-[#D7182A]' : params[s.k] > 0 ? 'text-[#2D6A4F]' : 'text-[#64748B]'
+                            }`}
+                          >
+                            {params[s.k] > 0 ? `+${params[s.k]}` : params[s.k]}%
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={s.min}
+                          max={s.max}
+                          step={1}
+                          value={params[s.k]}
+                          onChange={(e) => updateParam(s.k, Number(e.target.value))}
+                          className="w-full accent-[#D7182A] h-1.5 cursor-pointer"
+                        />
+                      </div>
+                    ))}
+                  </>
+                )}
+
+                {sliderGroup === 'rates_fx' && (
+                  <>
+                    <div className="space-y-1">
+                      <div className="flex justify-between text-xs">
+                        <span className="font-medium text-[#1A242B]">Interest Rate Shock (Prime / 5Y Bond)</span>
+                        <span
+                          className={`font-display font-bold tabular-nums ${
+                            params.interest_rate_bps > 0 ? 'text-[#D7182A]' : params.interest_rate_bps < 0 ? 'text-[#2D6A4F]' : 'text-[#64748B]'
+                          }`}
+                        >
+                          {params.interest_rate_bps > 0 ? `+${params.interest_rate_bps}` : params.interest_rate_bps} bps
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-300}
+                        max={500}
+                        step={25}
+                        value={params.interest_rate_bps}
+                        onChange={(e) => updateParam('interest_rate_bps', Number(e.target.value))}
+                        className="w-full accent-[#D7182A] h-1.5 cursor-pointer"
+                      />
+                      <div className="text-[11px] text-[#5B6B76]">
+                        Reprices farm debt along empirical 2F ARDL ramp (38% Yr-1 → 72% Yr-5 as fixed mortgages roll over).
+                      </div>
+                    </div>
+
+                    <div className="space-y-1 pt-2 border-t border-[#EDE6DE]">
+                      <div className="flex justify-between text-xs">
+                        <span className="font-medium text-[#1A242B]">Structural USD/CAD FX (+% = Weaker CAD)</span>
+                        <span className="font-display font-bold tabular-nums text-[#334B58]">
+                          {params.fx_usdcad_pct > 0 ? `+${params.fx_usdcad_pct}` : params.fx_usdcad_pct}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-20}
+                        max={25}
+                        step={1}
+                        value={params.fx_usdcad_pct}
+                        onChange={(e) => updateParam('fx_usdcad_pct', Number(e.target.value))}
+                        className="w-full accent-[#334B58] h-1.5 cursor-pointer"
+                      />
+                      <div className="text-[11px] text-[#7A4B00] bg-[#ECA842]/15 rounded px-2.5 py-1.5">
+                        <strong>Conditional ERPT Basis:</strong> USD-controlled CAD/USD ERPT on tradable inputs (Mach Fuel +0.85, Fert +0.88/+0.95, Feed +0.64/+0.83, Seed/Pest +0.10 Yr-1) with 2023 StatCan 36-10-0478-01 SUT shares &amp; Campa &amp; Goldberg (2005) 0.70 border ERPT on export receipts.
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5 pt-2 border-t border-[#EDE6DE]">
+                      <div className="text-[11px] font-display font-bold uppercase text-[#5B6B76]">5Y GoC Rate Baseline Path</div>
+                      <div className="grid grid-cols-2 gap-1.5 text-xs">
+                        <button
+                          type="button"
+                          onClick={() => updateParam('rate_path_mode', 'neutral_tp_blend')}
+                          className={`px-2 py-1.5 rounded-lg border font-display font-bold text-[11px] ${
+                            params.rate_path_mode === 'neutral_tp_blend'
+                              ? 'bg-[#334B58] text-white border-[#334B58]'
+                              : 'bg-[#FAF8F5] text-[#334B58] border-[#EDE6DE]'
+                          }`}
+                        >
+                          Neutral + TP Forward
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => updateParam('rate_path_mode', 'spot_hold')}
+                          className={`px-2 py-1.5 rounded-lg border font-display font-bold text-[11px] ${
+                            params.rate_path_mode === 'spot_hold'
+                              ? 'bg-[#334B58] text-white border-[#334B58]'
+                              : 'bg-[#FAF8F5] text-[#334B58] border-[#EDE6DE]'
+                          }`}
+                        >
+                          Random-Walk Spot Hold
+                        </button>
+                      </div>
+                      <div className="text-[10px] text-[#5B6B76] leading-snug">
+                        Anchored to Dec 9, 2026 BoC Policy (2.75%), decoupled Prime (Policy + 220 bps = 4.95%), BoC Oct 2026 MPR CPI (2.9% / 3.1% / 2.2% → 2.0%) &amp; KLEMS productivity steady-state shrinkage (Yrs 4–10).
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5 pt-2 border-t border-[#EDE6DE]">
+                      <div className="text-[11px] font-display font-bold uppercase text-[#5B6B76]">Shock Start Timing</div>
+                      <div className="grid grid-cols-2 gap-1.5 text-xs">
+                        <button
+                          onClick={() => updateParam('shock_start_offset', 1)}
+                          className={`px-2.5 py-1.5 rounded-lg border font-display font-bold ${
+                            params.shock_start_offset === 1
+                              ? 'bg-[#334B58] text-white border-[#334B58]'
+                              : 'bg-[#FAF8F5] text-[#334B58] border-[#EDE6DE]'
+                          }`}
+                        >
+                          2027+ Prospective
+                        </button>
+                        <button
+                          onClick={() => updateParam('shock_start_offset', 0)}
+                          className={`px-2.5 py-1.5 rounded-lg border font-display font-bold ${
+                            params.shock_start_offset === 0
+                              ? 'bg-[#334B58] text-white border-[#334B58]'
+                              : 'bg-[#FAF8F5] text-[#334B58] border-[#EDE6DE]'
+                          }`}
+                        >
+                          Immediate (Year 1)
+                        </button>
+                      </div>
+                    </div>
+                  </>
+                )}
+
+                {sliderGroup === 'toggles' && (
+                  <div className="space-y-2.5 text-xs">
+                    {[
+                      {
+                        k: 'enable_brm_stabilizers' as const,
+                        title: 'Statutory BRM Stabilizers (AgriStability + ON RMP)',
+                        desc: '80% Sustainable CAP margin coverage with 12-month tax-filing cash lag into Year t+1 + Ontario $250M RMP cap.',
+                      },
+                      {
+                        k: 'enable_supply_managed_cop' as const,
+                        title: 'Supply-Managed COP Formula Pass-Through',
+                        desc: 'Passes eligible cost shifts into farm-gate milk (20% Yr-1 / 43.3% LR) and poultry/eggs (79% Yr-1 / 90% LR).',
+                      },
+                      {
+                        k: 'enable_hotelling_response' as const,
+                        title: 'Hotelling Input-Volume Moderation',
+                        desc: 'Producers reduce discretionary fertilizer, feed, and fuel application volumes following steep input spikes.',
+                      },
+                      {
+                        k: 'enable_jorgenson_capex' as const,
+                        title: 'Jorgenson CapEx & Depreciation Sensitivity',
+                        desc: 'Higher interest rates slow machinery/building replacement CapEx and multi-year depreciation growth.',
+                      },
+                    ].map((tg) => (
+                      <label
+                        key={tg.k}
+                        className="flex items-start gap-2.5 bg-[#FAF8F5] border border-[#EDE6DE] rounded-lg p-2.5 cursor-pointer"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={params[tg.k]}
+                          onChange={(e) => updateParam(tg.k, e.target.checked)}
+                          className="accent-[#D7182A] mt-0.5"
+                        />
+                        <span>
+                          <strong className="text-[#1A242B] block">{tg.title}</strong>
+                          <span className="text-[11px] text-[#5B6B76]">{tg.desc}</span>
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </aside>
+
+        {/* RIGHT STAGE: Core Forecast Visual Suite */}
+        <div className="xl:col-span-8 space-y-5">
+          {/* Chart 1: Fan & Trajectory Chart */}
+          <div className="bg-white rounded-xl border border-[#E2DBD2] p-5 shadow-[0_1px_4px_rgba(26,36,43,0.04)]">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
+              <div>
+                <h2 className="font-display font-bold text-base text-[#1A242B]">
+                  {geoName} {MEASURE_LABELS[measure]} Trajectory &amp; Monte Carlo P10–P90 Bands
+                </h2>
+                <p className="text-xs text-[#5B6B76]">
+                  {params.anchor_mode === 'historical_2025_counterfactual'
+                    ? `StatCan 2018–2024 actuals anchored to exact 2025 StatCan baseline and ${params.horizon}-year probabilistic counterfactual paths (1,000 correlated simulations).`
+                    : `StatCan 2018–2025 actuals stitched seamlessly to 2026 empirical nowcast and ${params.horizon}-year probabilistic paths (1,000 correlated simulations).`}
+                </p>
+              </div>
+              <div className="inline-flex flex-nowrap shrink-0 gap-1 bg-[#FAF8F5] p-1 rounded-lg border border-[#EDE6DE]">
+                {(['nci', 'rni', 'tni', 'fcr', 'opex'] as MeasureKey[]).map((m) => (
+                  <button
+                    key={m}
+                    onClick={() => setMeasure(m)}
+                    className={`px-2 py-1 rounded text-[11px] font-display font-bold uppercase whitespace-nowrap ${
+                      measure === m ? 'bg-[#334B58] text-white' : 'text-[#334B58] hover:bg-[#EDE6DE]/70'
+                    }`}
+                  >
+                    {m}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <EChart option={trajectoryOption} height={340} />
+          </div>
+
+          {/* Chart 2 + Chart 3: Reconciled Waterfall + Solvency/Distress */}
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <div className="bg-white rounded-xl border border-[#E2DBD2] p-5 shadow-[0_1px_4px_rgba(26,36,43,0.04)]">
+              <h3 className="font-display font-bold text-sm text-[#1A242B]">
+                100%-Reconciled Shock Attribution Bridge ({data?.focus_year || 2027})
+              </h3>
+              <p className="text-[11px] text-[#5B6B76] mb-2">
+                Exact StatCan accounting bridge from Baseline NCI to Shocked NCI (zero unexplained residual).
+              </p>
+              <EChart option={waterfallOption} height={300} />
+            </div>
+
+            <div className="bg-white rounded-xl border border-[#E2DBD2] p-5 shadow-[0_1px_4px_rgba(26,36,43,0.04)]">
+              <h3 className="font-display font-bold text-sm text-[#1A242B]">
+                Debt Service Coverage (DSCR) &amp; FFSC Distress Risk
+              </h3>
+              <p className="text-[11px] text-[#5B6B76] mb-2">
+                Anchored to live provincial Debt-to-Asset ratios and FFSC 1.10x repayment threshold.
+              </p>
+              <EChart option={solvencyOption} height={300} />
+            </div>
+          </div>
+
+          {/* Chart 4: Sector / Provincial / Ontario 48-County Drill-Down */}
+          <div className="bg-white rounded-xl border border-[#E2DBD2] p-5 shadow-[0_1px_4px_rgba(26,36,43,0.04)]">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
+              <div>
+                <h3 className="font-display font-bold text-base text-[#1A242B]">
+                  {drillTab === 'provinces'
+                    ? data?.is_zero_shock
+                      ? 'Provincial Baseline Cumulative NCI Comparison (All 10 Provinces)'
+                      : 'Provincial Cumulative NCI Impact Comparison (All 10 Provinces)'
+                    : drillTab === 'counties'
+                    ? data?.is_zero_shock
+                      ? 'Ontario County Baseline Farm Cash Receipts (Top 16 of 48 Counties)'
+                      : 'Ontario County-Level Exposure Ranking (Top 16 of 48 Counties)'
+                    : data?.is_zero_shock
+                    ? `${geoName} Baseline Net Operating Income by Farm Type (ATDP Profile)`
+                    : `${geoName} Vulnerability Across Farm Types (ATDP Operating Profile)`}
+                </h3>
+                <p className="text-xs text-[#5B6B76]">
+                  {data?.is_zero_shock
+                    ? drillTab === 'provinces'
+                      ? `Showing ${data?.horizon ?? params.horizon}-year cumulative baseline Net Cash Income across all 10 provinces — move any shock slider to compare provincial impacts.`
+                      : drillTab === 'counties'
+                      ? "Showing baseline Farm Cash Receipts across Ontario's top 16 counties — move any shock slider to compare county-level net cash impacts."
+                      : 'Showing baseline Net Operating Income across farm types — move any shock slider to compare relative exposure.'
+                    : drillTab === 'provinces'
+                    ? `Cumulative ${data?.horizon ?? params.horizon}-year Net Cash Income impact across all 10 provinces, summing identically to the national Canada trajectory.`
+                    : drillTab === 'counties'
+                    ? 'Weighted dynamically by exact 2021 Census county operating ratios, Ontario ATDP expense structures, and OMAFA county commodity mixes.'
+                    : 'Weighted dynamically by exact StatCan ATDP expense structures and commodity revenue exposures.'}
+                </p>
+              </div>
+              <div className="inline-flex flex-nowrap shrink-0 gap-1 bg-[#FAF8F5] p-1 rounded-lg border border-[#EDE6DE] text-xs font-display font-bold">
+                <button
+                  onClick={() => setDrillTab('farm_types')}
+                  className={`px-2.5 py-1 rounded whitespace-nowrap ${
+                    drillTab === 'farm_types' ? 'bg-[#334B58] text-white' : 'text-[#334B58] hover:bg-[#EDE6DE]/70'
+                  }`}
+                >
+                  Farm Types
+                </button>
+                {geo === 'CA' && (
+                  <button
+                    onClick={() => setDrillTab('provinces')}
+                    className={`px-2.5 py-1 rounded whitespace-nowrap ${
+                      drillTab === 'provinces' ? 'bg-[#334B58] text-white' : 'text-[#334B58] hover:bg-[#EDE6DE]/70'
+                    }`}
+                  >
+                    10 Provinces
+                  </button>
+                )}
+                {geo === 'ON' && (
+                  <button
+                    onClick={() => setDrillTab('counties')}
+                    className={`px-2.5 py-1 rounded whitespace-nowrap ${
+                      drillTab === 'counties' ? 'bg-[#334B58] text-white' : 'text-[#334B58] hover:bg-[#EDE6DE]/70'
+                    }`}
+                  >
+                    Ontario 48 Counties
+                  </button>
+                )}
+              </div>
+            </div>
+            <EChart option={drillChartOption} height={350} />
+          </div>
+        </div>
+      </div>
+
+      {/* Refactored Ontario Per-Acre & Per-Head Enterprise Budget Stress-Tester */}
+      <OntarioEnterpriseStressPanel
+        macroShocks={{
+          interest_rate_bps: params.interest_rate_bps,
+          fertilizer_pct: params.fertilizer_pct,
+          fuel_pct: params.fuel_pct,
+          feed_pct: params.feed_pct,
+          labour_pct: params.labour_pct,
+          seed_pesticides_pct: params.seed_pesticides_pct,
+          repairs_custom_pct: params.repairs_custom_pct,
+          grains_oilseeds_pct: params.grains_oilseeds_pct,
+          cattle_pct: params.cattle_pct,
+          hogs_pct: params.hogs_pct,
+          dairy_pct: params.dairy_pct,
+          horticulture_greenhouse_pct: params.horticulture_greenhouse_pct,
+        }}
+      />
+
+      {/* Expandable Model Validation, OOS Backtest & Trade Exposure Transparency Drawer */}
+      <div className="bg-white rounded-xl border border-[#E2DBD2] overflow-hidden">
+        <button
+          onClick={() => setShowValidation((s) => !s)}
+          className="w-full px-5 py-3 bg-[#FAF8F5] flex items-center justify-between text-xs font-display font-bold text-[#334B58] hover:bg-[#EDE6DE]/60"
+        >
+          <span className="inline-flex items-center gap-2">
+            <Info className="w-4 h-4 text-[#ECA842]" />
+            Empirical Validation (2014–2025 Out-of-Sample Backtest), Live Provincial U.S. Trade Context &amp; Disclosures
+          </span>
+          {showValidation ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+        </button>
+
+        {showValidation && data && (
+          <div className="p-5 border-t border-[#EDE6DE] grid grid-cols-1 lg:grid-cols-2 gap-5 text-xs">
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="font-display font-bold text-[#1A242B]">
+                  Live Expanding-Window {data.validation?.window || '2014–2025'} Out-of-Sample Accuracy
+                </div>
+                {data.validation?.is_live_computed && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-display font-bold uppercase bg-[#334B58]/10 text-[#334B58]">
+                    Live Computed ({data.validation.n_years}-Yr Window)
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-2 gap-2 tabular-nums">
+                <div className="bg-[#FAF8F5] border border-[#EDE6DE] rounded p-2.5">
+                  <div className="text-[10px] uppercase text-[#5B6B76] font-bold">Canada OpEx Nowcast (Selected)</div>
+                  <div className="text-base font-display font-extrabold text-[#334B58]">
+                    {data.validation?.opex_nowcast_oos_mape?.CA_BU_ProvSum_Disc_DecBoC?.toFixed(2) ?? '—'}% MAPE
+                  </div>
+                  <div className="text-[11px] text-[#64748B]">
+                    vs. {data.validation?.opex_nowcast_oos_mape?.CA_TopDown_FIPI_Naive?.toFixed(2) ?? '—'}% naive Top-Down FIPI (beats TD{' '}
+                    {data.validation?.opex_nowcast_oos_mape?.bu_beats_top_down_count ?? '—'}/10 prov.)
+                  </div>
+                </div>
+                <div className="bg-[#FAF8F5] border border-[#EDE6DE] rounded p-2.5">
+                  <div className="text-[10px] uppercase text-[#5B6B76] font-bold">2-Factor ARDL Interest</div>
+                  <div className="text-base font-display font-extrabold text-[#334B58]">
+                    {data.validation?.interest_2f_ardl_oos_mape?.CA_DecBoC?.toFixed(2) ?? '—'}% MAPE
+                  </div>
+                  <div className="text-[11px] text-[#64748B]">
+                    R² = {data.validation?.interest_2f_ardl_oos_mape?.CA_R2?.toFixed(3) ?? '—'} CA /{' '}
+                    {data.validation?.interest_2f_ardl_oos_mape?.ON_R2?.toFixed(3) ?? '—'} ON (Prime + 5Y GoC Bond)
+                  </div>
+                </div>
+                <div className="bg-[#FAF8F5] border border-[#EDE6DE] rounded p-2.5">
+                  <div className="text-[10px] uppercase text-[#5B6B76] font-bold">Q1–Q3 Cash Receipts Nowcast</div>
+                  <div className="text-base font-display font-extrabold text-[#334B58]">
+                    {data.validation?.fcr_nowcast_oos_mape?.ON?.toFixed(2) ?? '—'}% ON /{' '}
+                    {data.validation?.fcr_nowcast_oos_mape?.CA?.toFixed(2) ?? '—'}% CA
+                  </div>
+                  <div className="text-[11px] text-[#64748B]">5Y median Q1–Q3 category share (Q4 FPPI applied to fall-crop commodity weights)</div>
+                </div>
+                <div className="bg-[#FAF8F5] border border-[#EDE6DE] rounded p-2.5">
+                  <div className="text-[10px] uppercase text-[#5B6B76] font-bold">Depreciation (5Y Median Drift)</div>
+                  <div className="text-base font-display font-extrabold text-[#334B58]">
+                    {data.validation?.depreciation_5y_drift_oos_mape?.CA?.toFixed(2) ?? '—'}% MAPE
+                  </div>
+                  <div className="text-[11px] text-[#64748B]">
+                    ON: {data.validation?.depreciation_5y_drift_oos_mape?.ON?.toFixed(2) ?? '—'}% MAPE (Provincial-Summed 5Y Drift)
+                  </div>
+                </div>
+              </div>
+              <ul className="space-y-1.5 text-[11px] text-[#5B6B76] pt-1">
+                {(data.disclosures || []).map((d: string, i: number) => (
+                  <li key={i} className="flex items-start gap-1.5">
+                    <AlertTriangle className="w-3.5 h-3.5 text-[#ECA842] shrink-0 mt-0.5" />
+                    <span>{d}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            <div className="space-y-2.5">
+              <div className="font-display font-bold text-[#1A242B]">
+                Live {geoName} 2025 U.S. Domestic Exports by Clean HS Section (StatCan 12-10-0099-01)
+              </div>
+              <p className="text-[11px] text-[#5B6B76]">
+                Isolates seafood-free Section II (Vegetable products), Section III (Fats &amp; oils), and Section IV (Prepared food) directly from live StatCan WDS monthly data.
+              </p>
+              <div className="border border-[#EDE6DE] rounded-lg overflow-hidden">
+                <table className="w-full text-[11px]">
+                  <thead className="bg-[#334B58] text-white">
+                    <tr>
+                      <th className="text-left px-3 py-1.5">HS Section</th>
+                      <th className="text-right px-3 py-1.5">2025 U.S. Exports (CAD)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#EDE6DE] tabular-nums">
+                    {(data.trade_context?.us_hs_2025 || []).map((t: any) => (
+                      <tr key={t.hs_section}>
+                        <td className="px-3 py-1.5 font-medium text-[#1A242B]">
+                          Section {t.hs_section} — {t.hs_label}
+                        </td>
+                        <td className="px-3 py-1.5 text-right font-bold text-[#334B58]">
+                          {formatCurrency(t.exports_2025_cad)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

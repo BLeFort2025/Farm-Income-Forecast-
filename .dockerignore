@@ -1,0 +1,14 @@
+.git
+.venv
+.pytest_cache
+__pycache__
+**/__pycache__
+frontend/node_modules
+frontend/dist
+data/raw
+data/farm_income.duckdb
+data/farm_income.duckdb.*
+release_artifacts
+tests
+*.log
+.env
