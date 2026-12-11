@@ -569,13 +569,24 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             {formatCurrency(k.fcr.current, { prose: true })} in farm cash receipts minus{' '}
             {formatCurrency(k.opex.current, { prose: true })} in operating expenses left a{' '}
             <strong className="text-[#334B58]">{formatPercent(k.operating_margin.current)}</strong> cash operating
-            margin; direct program payments represented{' '}
-            <strong className="text-[#334B58]">
-              {k.nci.current && k.direct_payments.current
-                ? formatPercent((k.direct_payments.current / k.nci.current) * 100)
-                : '—'}
-            </strong>{' '}
-            of Net Cash Income.
+            margin; direct program payments{' '}
+            {k.nci.current != null && k.nci.current > 0 && k.direct_payments.current != null ? (
+              <>
+                represented{' '}
+                <strong className="text-[#334B58]">
+                  {formatPercent((k.direct_payments.current / k.nci.current) * 100)}
+                </strong>{' '}
+                of Net Cash Income.
+              </>
+            ) : (
+              <>
+                totalled{' '}
+                <strong className="text-[#334B58]">
+                  {formatCurrency(k.direct_payments.current, { prose: true })}
+                </strong>{' '}
+                (Net Cash Income was negative or zero).
+              </>
+            )}
           </p>
         </div>
         <div className="flex items-center gap-2 shrink-0">
@@ -637,7 +648,8 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
             <div>
               <h3 className="font-display font-bold text-base text-[#1A242B]">
-                Historical Trajectory ({fullHistory ? '1926' : '1971'}–{year})
+                Historical Trajectory ({fullHistory ? '1926' : '1971'}–
+                {data.history?.length ? data.history[data.history.length - 1].year : year})
               </h3>
               <p className="text-xs text-[#5B6B76]">
                 Click any KPI card above to switch series{compareGeo ? ` · Dashed line shows ${compareGeoName}` : ''}

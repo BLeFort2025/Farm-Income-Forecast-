@@ -46,6 +46,10 @@ export function formatCurrency(
     const k = abs / 1_000;
     const dec = decimals ?? (k >= 100 ? 0 : 1);
     const num = stripTrailingZero(k.toFixed(dec));
+    // Guard against rounding 999.96K into "$1000K"
+    if (Number(num) >= 1000) {
+      return prose ? `${sign}$1 million` : `${sign}$1M`;
+    }
     return `${sign}$${num}K`;
   }
 

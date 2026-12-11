@@ -2,18 +2,43 @@
 
 from __future__ import annotations
 
+import hmac
+import os
 import threading
 import time
 from datetime import datetime, timezone
 from typing import Any
 
-from fastapi import APIRouter, BackgroundTasks, Query
+from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Query
 
 from backend.db import query_dicts, query_one
 from backend.routers.sector_lens import SECTOR_PROFILES
 from pipeline.sync import check_for_updates, run_sync
 
 router = APIRouter(prefix="/api", tags=["meta-sync"])
+
+
+def _web_sync_enabled() -> bool:
+    """Guard heavy ETL sync/force-check endpoints off by default on Render cloud containers (512 MB RAM)."""
+    explicit = os.environ.get("ALLOW_WEB_SYNC")
+    if explicit is not None:
+        return explicit.strip().lower() in ("1", "true", "yes", "on")
+    # Default read-only on Render unless explicitly enabled
+    if os.environ.get("RENDER") or os.environ.get("RENDER_SERVICE_ID"):
+        return False
+    return True
+
+
+def _authorize_sync_request(x_sync_key: str | None) -> None:
+    if not _web_sync_enabled():
+        raise HTTPException(
+            status_code=403,
+            detail="Web sync is disabled in this read-only deployment (set ALLOW_WEB_SYNC=true on local/admin hosts).",
+        )
+    expected = os.environ.get("SYNC_API_KEY", "").strip()
+    if expected:
+        if not x_sync_key or not hmac.compare_digest(x_sync_key.strip(), expected):
+            raise HTTPException(status_code=401, detail="Missing or invalid X-Sync-Key header.")
 
 _UPDATE_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
 _SYNC_LOCK = threading.Lock()
@@ -67,18 +92,31 @@ def get_meta() -> dict[str, Any]:
         "latest_fipi": fipi_row["max_ref"] if fipi_row else None,
         "sectors": SECTOR_PROFILES,
         "manifest": manifest,
+        "web_sync_enabled": _web_sync_enabled(),
     }
 
 
 @router.get("/updates/check")
-def check_updates(force: bool = Query(False)) -> dict[str, Any]:
+def check_updates(
+    force: bool = Query(False),
+    x_sync_key: str | None = Header(default=None),
+) -> dict[str, Any]:
     now = time.time()
-    if not force and _UPDATE_CACHE["data"] is not None and (now - _UPDATE_CACHE["ts"]) < 300:
-        return _UPDATE_CACHE["data"]
+    sync_allowed = _web_sync_enabled()
+    allow_force = False
+    if force:
+        if sync_allowed:
+            expected = os.environ.get("SYNC_API_KEY", "").strip()
+            allow_force = (not expected) or (bool(x_sync_key) and hmac.compare_digest(x_sync_key.strip(), expected))
+        else:
+            # In read-only cloud deployments, ignore unauthenticated cache-busting force=true requests
+            allow_force = False
+    if not allow_force and _UPDATE_CACHE["data"] is not None and (now - _UPDATE_CACHE["ts"]) < 300:
+        return {**_UPDATE_CACHE["data"], "web_sync_enabled": sync_allowed}
     data = check_for_updates()
     _UPDATE_CACHE["ts"] = now
     _UPDATE_CACHE["data"] = data
-    return data
+    return {**data, "web_sync_enabled": sync_allowed}
 
 
 def _run_sync_worker(force: bool) -> None:
@@ -96,7 +134,12 @@ def _run_sync_worker(force: bool) -> None:
 
 
 @router.post("/updates/sync")
-def trigger_sync(background_tasks: BackgroundTasks, force: bool = Query(False)) -> dict[str, Any]:
+def trigger_sync(
+    background_tasks: BackgroundTasks,
+    force: bool = Query(False),
+    x_sync_key: str | None = Header(default=None),
+) -> dict[str, Any]:
+    _authorize_sync_request(x_sync_key)
     with _SYNC_LOCK:
         if _SYNC_STATE["running"]:
             return {"status": "already_running", "state": _SYNC_STATE}

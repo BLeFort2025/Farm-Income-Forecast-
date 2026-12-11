@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { RefreshCw, CheckCircle2, AlertTriangle, X, Clock, Terminal } from 'lucide-react';
 import { UpdateCheckResponse } from '../types/api';
 import { apiGet, apiPost } from '../utils/api';
@@ -15,33 +15,52 @@ export const UpdateMonitorDrawer: React.FC<
 > = ({ open, onClose, updateInfo, checking, onRecheck, onSyncComplete }) => {
   const [syncing, setSyncing] = useState(false);
   const [syncMsg, setSyncMsg] = useState<string | null>(null);
+  const pollTimerRef = useRef<number | null>(null);
+  const webSyncEnabled = updateInfo?.web_sync_enabled !== false;
+
+  useEffect(() => {
+    return () => {
+      if (pollTimerRef.current !== null) {
+        window.clearTimeout(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
+    };
+  }, []);
 
   if (!open) return null;
 
   const handleSyncNow = async (force = false) => {
+    if (!webSyncEnabled) return;
     setSyncing(true);
     setSyncMsg('Downloading latest Statistics Canada & OMAFA tables and rebuilding DuckDB...');
     try {
       await apiPost(`/api/updates/sync${force ? '?force=true' : ''}`);
-      // Poll status until finished
+      // Poll status until finished (cleaned up on unmount)
       const poll = async () => {
-        const st = await apiGet<{ running: boolean; error: string | null; last_result: any }>(
-          '/api/updates/status'
-        );
-        if (st.running) {
-          setTimeout(poll, 2000);
-        } else {
-          setSyncing(false);
-          if (st.error) {
-            setSyncMsg(`Sync error: ${st.error}`);
+        try {
+          const st = await apiGet<{ running: boolean; error: string | null; last_result: any }>(
+            '/api/updates/status'
+          );
+          if (st.running) {
+            pollTimerRef.current = window.setTimeout(poll, 2000);
           } else {
-            setSyncMsg('Sync complete! All views refreshed with latest verified data.');
-            await onRecheck(true);
-            onSyncComplete();
+            pollTimerRef.current = null;
+            setSyncing(false);
+            if (st.error) {
+              setSyncMsg(`Sync error: ${st.error}`);
+            } else {
+              setSyncMsg('Sync complete! All views refreshed with latest verified data.');
+              await onRecheck(true);
+              onSyncComplete();
+            }
           }
+        } catch (err: any) {
+          pollTimerRef.current = null;
+          setSyncing(false);
+          setSyncMsg(`Sync status check failed: ${err.message}`);
         }
       };
-      setTimeout(poll, 1500);
+      pollTimerRef.current = window.setTimeout(poll, 1500);
     } catch (e: any) {
       setSyncing(false);
       setSyncMsg(`Failed to start sync: ${e.message}`);
@@ -93,20 +112,22 @@ export const UpdateMonitorDrawer: React.FC<
 
           <div className="flex items-center gap-2">
             <button
-              onClick={() => onRecheck(true)}
+              onClick={() => onRecheck(webSyncEnabled)}
               disabled={checking || syncing}
               className="px-3 py-1.5 text-xs font-medium rounded border border-[#334B58] text-[#334B58] hover:bg-[#334B58] hover:text-white transition-colors disabled:opacity-50 inline-flex items-center gap-1.5"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${checking ? 'animate-spin' : ''}`} />
               Check Now
             </button>
-            <button
-              onClick={() => handleSyncNow(false)}
-              disabled={syncing}
-              className="px-3.5 py-1.5 text-xs font-display font-bold rounded bg-[#D7182A] text-white hover:bg-[#DC4949] transition-colors disabled:opacity-50"
-            >
-              {syncing ? 'Syncing...' : 'Sync Outdated Sources'}
-            </button>
+            {webSyncEnabled && (
+              <button
+                onClick={() => handleSyncNow(false)}
+                disabled={syncing}
+                className="px-3.5 py-1.5 text-xs font-display font-bold rounded bg-[#D7182A] text-white hover:bg-[#DC4949] transition-colors disabled:opacity-50"
+              >
+                {syncing ? 'Syncing...' : 'Sync Outdated Sources'}
+              </button>
+            )}
           </div>
         </div>
 
@@ -117,21 +138,29 @@ export const UpdateMonitorDrawer: React.FC<
         )}
 
         <div className="flex-1 overflow-y-auto p-6 space-y-5">
-          {/* Automated Weekly Schedule instructions */}
-          <div className="rounded-lg border border-[#E2DBD2] bg-[#FAF8F5] p-4">
-            <div className="flex items-center gap-2 text-xs font-display font-bold text-[#334B58] uppercase tracking-wider">
-              <Terminal className="w-4 h-4 text-[#D7182A]" />
-              Automated Weekly Sync (Windows Task Scheduler)
+          {/* Automated Weekly Schedule instructions (local/admin environments only) */}
+          {webSyncEnabled ? (
+            <div className="rounded-lg border border-[#E2DBD2] bg-[#FAF8F5] p-4">
+              <div className="flex items-center gap-2 text-xs font-display font-bold text-[#334B58] uppercase tracking-wider">
+                <Terminal className="w-4 h-4 text-[#D7182A]" />
+                Automated Weekly Sync (Windows Task Scheduler)
+              </div>
+              <p className="text-xs text-[#5B6B76] mt-1.5 leading-relaxed">
+                Statistics Canada publishes agricultural releases at 8:30 AM ET. Run this one-time PowerShell command
+                to schedule automatic Monday 9:00 AM checks (add <code className="font-mono text-[#1A242B]">-AutoApply</code> to
+                download and rebuild automatically):
+              </p>
+              <pre className="mt-2 p-2.5 rounded bg-[#22343E] text-[#EDE6DE] text-[11px] overflow-x-auto font-mono">
+                .\scripts\register_auto_sync.ps1 -AutoApply
+              </pre>
             </div>
-            <p className="text-xs text-[#5B6B76] mt-1.5 leading-relaxed">
-              Statistics Canada publishes agricultural releases at 8:30 AM ET. Run this one-time PowerShell command
-              to schedule automatic Monday 9:00 AM checks (add <code className="font-mono text-[#1A242B]">-AutoApply</code> to
-              download and rebuild automatically):
-            </p>
-            <pre className="mt-2 p-2.5 rounded bg-[#22343E] text-[#EDE6DE] text-[11px] overflow-x-auto font-mono">
-              .\scripts\register_auto_sync.ps1 -AutoApply
-            </pre>
-          </div>
+          ) : (
+            <div className="rounded-lg border border-[#E2DBD2] bg-[#FAF8F5] p-4 text-xs text-[#5B6B76] leading-relaxed">
+              <strong className="font-display text-[#334B58]">Read-Only Public Deployment:</strong> Database refreshes
+              are published centrally from verified Statistics Canada, Bank of Canada, and OMAFA releases. Live upstream
+              status checks remain active below.
+            </div>
+          )}
 
           {/* Table of all 17 tracked sources */}
           <div>

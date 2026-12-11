@@ -405,7 +405,6 @@ def get_expenses(
         "Fertilizer",
         "Machinery fuel",
         "Commercial feed",
-        "Cash wages in crop production",
         "General business costs",
         "Machinery and motor vehicles",
     ]

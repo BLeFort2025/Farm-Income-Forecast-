@@ -106,9 +106,23 @@ export const FarmFamiliesView: React.FC<FarmFamiliesViewProps> = ({ geo, geoName
   const bySizeOption = useMemo(() => {
     if (!data?.by_revenue_class) return {};
     const rows = data.by_revenue_class;
+    const maxShare = Math.max(100, ...rows.map((r: any) => Number(r.off_farm_share_pct || 0)));
+    const yPctMax = Math.ceil(maxShare / 20) * 20;
     return {
-      grid: { left: 12, right: 44, top: 34, bottom: 52, containLabel: true },
-      tooltip: { trigger: 'axis' },
+      grid: { left: 12, right: 48, top: 34, bottom: 52, containLabel: true },
+      tooltip: {
+        trigger: 'axis',
+        formatter: (items: any[]) => {
+          if (!items?.length) return '';
+          const hdr = items[0].axisValue;
+          const lines = items.map((it) => {
+            const isPct = String(it.seriesName).includes('%');
+            const fmt = isPct ? formatPercent(it.value) : formatCurrency(it.value);
+            return `${it.marker}${it.seriesName}: <strong>${fmt}</strong>`;
+          });
+          return `<strong>${hdr}</strong><br/>${lines.join('<br/>')}`;
+        },
+      },
       legend: { top: 0, textStyle: { fontSize: 11, color: '#334B58' } },
       xAxis: {
         type: 'category',
@@ -126,7 +140,7 @@ export const FarmFamiliesView: React.FC<FarmFamiliesViewProps> = ({ geo, geoName
         },
         {
           type: 'value',
-          max: 100,
+          max: yPctMax,
           splitLine: { show: false },
           axisLabel: { color: '#ECA842', fontSize: 10.5, formatter: (v: number) => `${v}%` },
         },
@@ -250,7 +264,11 @@ export const FarmFamiliesView: React.FC<FarmFamiliesViewProps> = ({ geo, geoName
             ))}
           </div>
           <a
-            href={exportCsvUrl('farm_families', geo, data.year, basis)}
+            href={exportCsvUrl('farm_families', geo, data.year, basis, {
+              sector,
+              estimate_type: estimateType,
+              farm_type: globalSector.id !== 'all' ? globalSector.farm_type : undefined,
+            })}
             className="px-3 py-1.5 rounded-lg font-medium border border-[#E2DBD2] text-[#334B58] hover:border-[#334B58] bg-white inline-flex items-center gap-1"
           >
             <Download className="w-3.5 h-3.5" /> CSV

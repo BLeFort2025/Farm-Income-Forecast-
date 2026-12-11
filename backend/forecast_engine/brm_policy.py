@@ -297,19 +297,30 @@ def evaluate_provincial_agristability_year(
             )
 
         # 2. ASRA arrimage: offsets min(2/3 GovASRA, 100% combined AGS) on ASRA-covered sectors.
-        # FADQ 2024-25 data: 80.3% of QC AGS farms are in non-ASRA AQP -> ~19.7% normal-year ASRA overlap,
-        # rising dynamically with ASRA-eligible commodity shocks (hogs, cattle, grains).
+        # FADQ 2024-25 data: 80.3% of QC AGS farms are in non-ASRA AQP -> ~19.7% normal-year ASRA overlap.
+        # Separate policy-induced baseline displacement (true Fed->Prov shift on existing AQP/ASRA) from
+        # shock-driven AGS (where gross shock ASRA outlays are not yet separately added, so cap shock offset
+        # at Quebec's 40% provincial AGS share to prevent phantom downturn budget windfalls).
         rem_ags = max(0.0, ags_gross_delta - qc_aqp_displacement_accrual)
         if rem_ags > 1.0:
             base_asra_gov = float(brm_prof.get("baseline_prov_stab_avg21_25_cad", 0.0)) * float(qc_cfg["asra_gov_share"])
             if abs(mu_eff - 1.0) < 1e-6:
-                # Normal-year overlap bounded strictly by the 19.7% non-AQP FADQ farm share
-                qc_asra_offset_accrual = min(base_asra_gov * 0.35, rem_ags * 0.197)
+                # Normal-year policy reform: overlap bounded strictly by the 19.7% non-AQP FADQ farm share
+                qc_asra_offset_accrual = min(base_asra_gov, rem_ags * 0.197)
             else:
                 tot_shortfall = max(1.0, max(0.0, pm_base - pm_shock))
                 asra_shk_frac = float(np.clip(asra_eligible_shortfall / tot_shortfall, 0.0, 1.0))
-                overlap_share = max(0.197 if frac_85 > 0 else 0.0, asra_shk_frac * 0.55)
-                qc_asra_offset_accrual = min(base_asra_gov + asra_eligible_shortfall * 0.15, rem_ags * overlap_share)
+                policy_only_gross = max(
+                    0.0,
+                    k_prov * rm_base * expected_agristability_payout_rate(1.0, tau, comp, wto_cap=wto_cap) * sector_adj_norm * cap_mult * enroll_mult
+                    - accrual_sq_base,
+                )
+                rem_pol_ags = max(0.0, policy_only_gross - qc_aqp_displacement_accrual)
+                shock_only_gross = max(0.0, rem_ags - rem_pol_ags)
+                off_pol_asra = min(base_asra_gov, rem_pol_ags * 0.197) if frac_85 > 1e-6 else 0.0
+                rem_base_asra_gov = max(0.0, base_asra_gov - off_pol_asra)
+                off_shk_asra = min(rem_base_asra_gov, (shock_only_gross * float(stat["prov_cost_share"])) * asra_shk_frac)
+                qc_asra_offset_accrual = min(rem_ags, off_pol_asra + off_shk_asra)
 
     # Producer net new accrual = Gross AgriStability + ON RMP/SDRM shock - ON RMP offset - QC AQP displaced - QC ASRA offset
     ags_net_producer_accrual_delta = (
@@ -406,7 +417,8 @@ def compute_ampa_s19_ceiling_multiplier(
     c0 = 0.0
     c1 = 0.0
     for rc in atdp_rev_classes:
-        sh = float(rc["rev_share"])
+        # Weight per-farm dollar headroom strictly by farm_count_share (N_c / Sum N), not rev_share!
+        sh = float(rc.get("farm_count_share", rc["rev_share"]))
         v_farm = float(rc["avg_rev_per_farm"])
         # Incremental IF ceiling headroom above $100k
         h0 = max(0.0, min(target_limit_cad, eff_ratio * v_farm) - 100_000.0)

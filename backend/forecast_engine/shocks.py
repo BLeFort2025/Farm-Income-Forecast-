@@ -398,6 +398,8 @@ def _zero_fiscal() -> dict[str, float]:
         "fed_app_default_cost": 0.0,
         "fed_app_total_cost": 0.0,
         "app_interest_savings": 0.0,
+        "ags_cash_this_year": 0.0,
+        "rmp_cash_this_year": 0.0,
         "brm_cash_this_year": 0.0,
     }
 
@@ -902,12 +904,14 @@ def _simulate_single_geo(
     is_on = geo == "ON"
     sut_reg = "ON" if is_on else "CA"
     ct_prof = emp["counter_tariff_profile"]
-    ct_line_weights = (
-        ct_prof["line_exposure_weights"][sut_reg]
-        if req.counter_tariff_remission_active
-        else ct_prof["line_exposure_weights_remission_expired"][sut_reg]
-    )
+    ct_line_weights_active = ct_prof["line_exposure_weights"][sut_reg]
+    ct_line_weights_expired = ct_prof["line_exposure_weights_remission_expired"][sut_reg]
     ct_capex_w = ct_prof.get("capex_depreciation_weights", {}).get(sut_reg, {})
+    sunset_str = str(ct_prof.get("remission_sunset_date") or CANADA_COUNTER_TARIFF_CALIBRATION["remission_sunset_date"])
+    sunset_parts = sunset_str.split("-")
+    sunset_yr = int(sunset_parts[0]) if len(sunset_parts) >= 1 and sunset_parts[0].isdigit() else 2028
+    sunset_mo = int(sunset_parts[1]) if len(sunset_parts) >= 2 and sunset_parts[1].isdigit() else 7
+    sunset_active_frac = max(0.0, min(1.0, (sunset_mo - 1) / 12.0))
 
     # Live empirical feeder co-movement (replacing hardcoded 0.45!)
     livestock_purchase_shock = (
@@ -967,8 +971,9 @@ def _simulate_single_geo(
     prev_elig_price_shock = 0.0
     section338_details_first: list[dict[str, Any]] = []
 
-    # Pre-map canonical line-level counter-tariff exposure onto slider groups (exact accounting attribution!)
-    ct_slider_effective = _compute_ct_slider_effective(opex_slider_shares, opex_line_shares, ct_line_weights)
+    # Pre-map canonical line-level counter-tariff exposure onto slider groups (active vs expired remission)
+    ct_slider_active = _compute_ct_slider_effective(opex_slider_shares, opex_line_shares, ct_line_weights_active)
+    ct_slider_expired = _compute_ct_slider_effective(opex_slider_shares, opex_line_shares, ct_line_weights_expired)
 
     has_market_shock = not _is_zero_market_shock(req)
     has_policy_reform = not _is_status_quo_policy(req)
@@ -1084,9 +1089,22 @@ def _simulate_single_geo(
         direct_input_delta = 0.0
         counter_tariff_cost_delta = 0.0
         fx_cost_delta = 0.0
-        hotelling_savings = 0.0
+        hotelling_direct = 0.0
+        hotelling_ct = 0.0
+        hotelling_fx = 0.0
         allowable_non_int_delta = 0.0
         non_int_base = b["non_interest_opex"]
+
+        # Enforce SOR/2026-235 statutory Section 3 remission sunset date (2028-07-01) per forecast year
+        yr_cur = int(b["year"])
+        if not req.counter_tariff_remission_active:
+            rem_active_frac = 0.0
+        elif yr_cur < sunset_yr:
+            rem_active_frac = 1.0
+        elif yr_cur == sunset_yr:
+            rem_active_frac = sunset_active_frac
+        else:
+            rem_active_frac = 0.0
 
         # Track per-slider realized % cost change (net of Hotelling) for exact Supply-Managed COP & CRA RC4060 allowability
         slider_realized_pct: dict[str, float] = {}
@@ -1097,7 +1115,8 @@ def _simulate_single_geo(
                     slider_realized_pct[sl_key] = 0.0
                     continue
                 w_direct = input_shocks.get(sl_key, 0.0)
-                w_ct = (req.canada_counter_tariff_pct / 100.0) * ct_slider_effective.get(sl_key, 0.0)
+                ct_w_yr = rem_active_frac * ct_slider_active.get(sl_key, 0.0) + (1.0 - rem_active_frac) * ct_slider_expired.get(sl_key, 0.0)
+                w_ct = (req.canada_counter_tariff_pct / 100.0) * ct_w_yr
                 w_fx = (req.fx_usdcad_pct / 100.0) * _conditional_fx_erpt_for_year(sut_reg, sl_key, yr_active)
                 w_total = w_direct + w_ct + w_fx
 
@@ -1109,7 +1128,13 @@ def _simulate_single_geo(
 
                 raw_cost_inc = line_base * w_total
                 adj_cost_inc = line_base * ((1.0 + w_total) * vol_adj - 1.0)
-                hotelling_savings += (adj_cost_inc - raw_cost_inc)
+                line_hot = adj_cost_inc - raw_cost_inc
+                # Allocate Hotelling volume savings strictly pro-rata across active price channels (zero phantom gain on pure FX/CT!)
+                w_abs_sum = abs(w_direct) + abs(w_ct) + abs(w_fx)
+                if w_abs_sum > 1e-12:
+                    hotelling_direct += line_hot * (abs(w_direct) / w_abs_sum)
+                    hotelling_ct += line_hot * (abs(w_ct) / w_abs_sum)
+                    hotelling_fx += line_hot * (abs(w_fx) / w_abs_sum)
                 slider_realized_pct[sl_key] = (1.0 + w_total) * vol_adj - 1.0
 
                 direct_input_delta += line_base * w_direct
@@ -1120,24 +1145,31 @@ def _simulate_single_geo(
                 sl_allow = float(slider_allow_sh.get(sl_key, allow_opex_sh))
                 # Counter-tariff sub-channel precision: Repairs=0% allowable, Twine/Wire/Containers inside overhead=100% allowable
                 if sl_key == "overhead" and abs(w_ct) > 1e-9:
-                    non_ct_inc = adj_cost_inc - line_base * w_ct
-                    allowable_non_int_delta += non_ct_inc * sl_allow + (line_base * w_ct) * 1.0
+                    ct_net_inc = line_base * w_ct + (line_hot * (abs(w_ct) / w_abs_sum) if w_abs_sum > 1e-12 else 0.0)
+                    non_ct_inc = adj_cost_inc - ct_net_inc
+                    allowable_non_int_delta += non_ct_inc * sl_allow + ct_net_inc * 1.0
                 else:
                     allowable_non_int_delta += adj_cost_inc * sl_allow
         else:
             for sl_key in opex_slider_shares:
                 slider_realized_pct[sl_key] = 0.0
 
-        total_non_int_market_delta = direct_input_delta + counter_tariff_cost_delta + fx_cost_delta + hotelling_savings
-        direct_input_delta_net = direct_input_delta + hotelling_savings
+        direct_input_delta_net = direct_input_delta + hotelling_direct
+        counter_tariff_cost_delta_net = counter_tariff_cost_delta + hotelling_ct
+        fx_cost_delta_net = fx_cost_delta + hotelling_fx
+        total_non_int_market_delta = direct_input_delta_net + counter_tariff_cost_delta_net + fx_cost_delta_net
 
         # --- C. INTEREST RATE SHOCK (Empirical 2-Factor ARDL Cumulative Pass-Through Ramp) ---
+        # Exclude interest-free APP expansion (`cum_app_debt_exp`) from interest-bearing debt & anchor base_r_dec cleanly!
         ramp_theta = EMPIRICAL_RATE_PASSTHROUGH_RAMP[min(yr_active, len(EMPIRICAL_RATE_PASSTHROUGH_RAMP) - 1)]
         rate_delta_dec = ((req.interest_rate_bps / 10000.0) * ramp_theta) if shock_active else 0.0
-        debt_t_eff = max(0.0, b["debt_prev"] + cum_deficit_debt + cum_app_debt_exp)
-        base_r_dec = b["eff_rate_pct"] / 100.0
+        debt_t_eff = max(0.0, b["debt_prev"] + cum_deficit_debt)
+        base_r_dec = (b["interest"] / b["debt_prev"]) if b["debt_prev"] > 1.0 else (b["eff_rate_pct"] / 100.0)
         new_r_dec = float(np.clip(base_r_dec + rate_delta_dec, 0.01, 0.16))
-        raw_interest_pre_app = debt_t_eff * new_r_dec
+        if abs(rate_delta_dec) < 1e-12 and abs(cum_deficit_debt) < 1e-6:
+            raw_interest_pre_app = b["interest"]
+        else:
+            raw_interest_pre_app = debt_t_eff * new_r_dec
         raw_interest_rate_delta = raw_interest_pre_app - b["interest"]
         interest_shock_pct = (raw_interest_rate_delta / b["interest"]) if b["interest"] > 1.0 else 0.0
 
@@ -1293,7 +1325,7 @@ def _simulate_single_geo(
         fx_rev_tot = crops_fx_delta + liv_fx_delta
         bridge_sum = (
             price_rev_tot + tariff_rev_tot + fx_rev_tot + cop_delta + brm_cash_this_year
-            - direct_input_delta_net - counter_tariff_cost_delta - fx_cost_delta
+            - direct_input_delta_net - counter_tariff_cost_delta_net - fx_cost_delta_net
             - total_policy_fee_delta - raw_interest_rate_delta + eff_app_savings
         )
         clamp_resid = nci_delta - bridge_sum
@@ -1329,8 +1361,8 @@ def _simulate_single_geo(
                     "cop_passthrough_delta": round(cop_delta, 2),
                     "brm_offset_delta": round(brm_cash_this_year, 2),
                     "input_cost_delta": round(-direct_input_delta_net, 2),
-                    "counter_tariff_cost_delta": round(-counter_tariff_cost_delta, 2),
-                    "fx_cost_delta": round(-fx_cost_delta, 2),
+                    "counter_tariff_cost_delta": round(-counter_tariff_cost_delta_net, 2),
+                    "fx_cost_delta": round(-fx_cost_delta_net, 2),
                     "interest_cost_delta": round(-raw_interest_rate_delta, 2),
                     "app_interest_savings_delta": round(eff_app_savings, 2),
                     "agristability_fee_delta": round(-total_policy_fee_delta, 2),
@@ -1355,6 +1387,8 @@ def _simulate_single_geo(
                     "fed_app_default_cost": round(app_res["fed_app_default_cost"], 2),
                     "fed_app_total_cost": round(app_res["fed_app_total_cost"], 2),
                     "app_interest_savings": round(eff_app_savings, 2),
+                    "ags_cash_this_year": round(ags_cash_yr, 2),
+                    "rmp_cash_this_year": round(rmp_cash_yr, 2),
                     "brm_cash_this_year": round(brm_cash_this_year, 2),
                 },
             }
@@ -1693,8 +1727,15 @@ OMAFA_COUNTY_COMMODITY_MAP: dict[str, tuple[str, str]] = {
 def _compute_ontario_county_impacts(
     baseline: dict[str, Any],
     req: ShockRequest,
+    focus_base: dict[str, Any] | None = None,
+    focus_shock: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Project shock impact across all 48 Ontario counties using 2021 Census CD operating ratios & ATDP cost mixes."""
+    """Project shock impact across all 48 Ontario counties scaled to the active forecast year with exact ON reconciliation.
+
+    Uses 2025 OMAFA county commodity shares + 2021 Census CD operating ratios + Ontario ATDP cost mixes, then reconciles
+    each channel (FCR, revenue delta, cost delta, cash-lagged BRM net of fees, and APP interest relief) identically to
+    Ontario's active focus-year provincial accounts so sum(48 counties) == ON provincial identically in nominal or real CAD.
+    """
     rows = baseline.get("omafa_county_latest", [])
     if not rows:
         return []
@@ -1704,14 +1745,42 @@ def _compute_ontario_county_impacts(
     census_ratios = cty_prof["county_census_ratios"]
     on_atdp_shares = cty_prof["on_atdp_expense_shares"]
     on_debt_profiles = emp["farm_type_debt_profiles"].get("ON") or emp["farm_type_debt_profiles"]["CA"]
+    on_brm_prof = emp["brm_app_profiles"]["ON"]
+    on_allow_opex_sh = float(on_brm_prof["allowable_non_int_opex_share"])
     on_eff_rate_dec = max(0.02, float(baseline["opex_2026"]["ON"]["ardl"].get("eff_rate_now_pct", 5.59)) / 100.0)
     on_feeder = emp["feeder_comovement"]["ON"]
     ct_prof = emp["counter_tariff_profile"]
-    ct_lines = (
-        ct_prof["line_exposure_weights"]["ON"]
-        if req.counter_tariff_remission_active
-        else ct_prof["line_exposure_weights_remission_expired"]["ON"]
-    )
+
+    if focus_base is None or focus_shock is None:
+        on_sim_focus = _simulate_single_geo(baseline, "ON", req)
+        has_pol_on = not _is_status_quo_policy(req)
+        f_idx = min(
+            req.policy_start_offset if (_is_zero_market_shock(req) and has_pol_on) else req.shock_start_offset,
+            len(on_sim_focus["shocked_rows"]) - 1,
+        )
+        focus_base = _apply_basis_scaling(on_sim_focus["base_rows"], req.basis)[f_idx]
+        focus_shock = _apply_basis_scaling(on_sim_focus["shocked_rows"], req.basis)[f_idx]
+
+    focus_yr = int(focus_base["year"])
+    sunset_str = str(ct_prof.get("remission_sunset_date") or CANADA_COUNTER_TARIFF_CALIBRATION["remission_sunset_date"])
+    sunset_parts = sunset_str.split("-")
+    sunset_yr = int(sunset_parts[0]) if len(sunset_parts) >= 1 and sunset_parts[0].isdigit() else 2028
+    sunset_mo = int(sunset_parts[1]) if len(sunset_parts) >= 2 and sunset_parts[1].isdigit() else 7
+    sunset_frac = max(0.0, min(1.0, (sunset_mo - 1) / 12.0))
+    if not req.counter_tariff_remission_active:
+        rem_frac = 0.0
+    elif focus_yr < sunset_yr:
+        rem_frac = 1.0
+    elif focus_yr == sunset_yr:
+        rem_frac = sunset_frac
+    else:
+        rem_frac = 0.0
+    ct_act = ct_prof["line_exposure_weights"]["ON"]
+    ct_exp = ct_prof["line_exposure_weights_remission_expired"]["ON"]
+    ct_lines = {
+        k: rem_frac * float(ct_act.get(k, 0.0)) + (1.0 - rem_frac) * float(ct_exp.get(k, 0.0))
+        for k in set(ct_act.keys()) | set(ct_exp.keys())
+    }
 
     ct_rate = req.canada_counter_tariff_pct / 100.0
     fx_dec = req.fx_usdcad_pct / 100.0
@@ -1769,9 +1838,10 @@ def _compute_ontario_county_impacts(
         elif c == "Corn":
             ch_denoms["corn"] += v
 
-    # Precompute exact % operating expense shock for each Ontario ATDP farm type (Prompt 1 conditional ERPT + Prompt 2 CT)
+    # Precompute exact % operating expense shock (splitting non-interest vs interest for CRA RC4060 allowability!)
     hot = req.enable_hotelling_response
-    ft_opex_shock_pct: dict[str, float] = {}
+    ft_non_int_shock_pct: dict[str, float] = {}
+    ft_int_shock_pct: dict[str, float] = {}
     for ft, es in on_atdp_shares.items():
         dp_ft = on_debt_profiles.get(ft) or on_debt_profiles.get("All Farm Types") or {
             "theta_yr1_repricing": EMPIRICAL_RATE_PASSTHROUGH_RAMP[0],
@@ -1779,7 +1849,7 @@ def _compute_ontario_county_impacts(
         }
         ft_eff_r = max(0.02, on_eff_rate_dec * dp_ft["rel_rate_multiplier"])
         rel_int_shock = ((req.interest_rate_bps / 10000.0) * dp_ft["theta_yr1_repricing"]) / ft_eff_r
-        ft_opex_shock_pct[ft] = (
+        non_int_s = (
             es.get("fertilizer", 0.0) * _apply_hotelling_yr1(req.fertilizer_pct / 100.0 + ct_rate * ct_lines.get("Fertilizer & Lime", 0.0) + fx_dec * _conditional_fx_erpt_for_year("ON", "fertilizer", 0), "fertilizer", hot)
             + es.get("fuel", 0.0) * _apply_hotelling_yr1(req.fuel_pct / 100.0 + fx_dec * _conditional_fx_erpt_for_year("ON", "fuel", 0), "fuel", hot)
             + es.get("heating_fuel", 0.0) * _apply_hotelling_yr1(req.heating_fuel_pct / 100.0 + fx_dec * _conditional_fx_erpt_for_year("ON", "heating_fuel", 0), "heating_fuel", hot)
@@ -1790,10 +1860,12 @@ def _compute_ontario_county_impacts(
             + es.get("bldg_repairs", 0.0) * _apply_hotelling_yr1(req.repairs_custom_pct / 100.0 + ct_rate * ct_lines.get("Building & Fence Repairs", 0.0) + fx_dec * _conditional_fx_erpt_for_year("ON", "repairs_custom", 0), "repairs_custom", hot)
             + es.get("custom_work", 0.0) * _apply_hotelling_yr1(req.repairs_custom_pct / 100.0, "repairs_custom", hot)
             + es.get("livestock_purchases", 0.0) * _apply_hotelling_yr1(liv_p_shock + fx_dec * _conditional_fx_erpt_for_year("ON", "livestock_purchases", 0), "livestock_purchases", hot)
-            + es.get("interest", 0.0) * rel_int_shock
             + es.get("overhead", 0.0) * _apply_hotelling_yr1(ct_rate * ct_overhead_eff_on + fx_dec * _conditional_fx_erpt_for_year("ON", "overhead", 0), "overhead", hot)
         )
-    fallback_opex_shock = ft_opex_shock_pct.get("All Farm Types", 0.0)
+        ft_non_int_shock_pct[ft] = non_int_s
+        ft_int_shock_pct[ft] = es.get("interest", 0.0) * rel_int_shock
+    fallback_non_int = ft_non_int_shock_pct.get("All Farm Types", 0.0)
+    fallback_int = ft_int_shock_pct.get("All Farm Types", 0.0)
 
     by_cty: dict[str, dict[str, Any]] = {}
     for r in rows:
@@ -1829,10 +1901,10 @@ def _compute_ontario_county_impacts(
         rev_d = val * (price_map.get(cfg["slider"], 0.0) + t_pct + fx_rev) + s338_d
 
         # Commodity-specific Ontario ATDP cost shock weighted by county's exact 2021 Census operating ratio
-        opex_shock_pct = ft_opex_shock_pct.get(ft, fallback_opex_shock)
-        cost_d = val * op_ratio * opex_shock_pct
+        non_int_d = val * op_ratio * ft_non_int_shock_pct.get(ft, fallback_non_int)
+        int_d = val * op_ratio * ft_int_shock_pct.get(ft, fallback_int)
+        cost_d = non_int_d + int_d
         cop_off = cost_d * cfg["cop_yr1"] if (req.enable_supply_managed_cop and cfg["supply_managed"]) else 0.0
-        net_d = rev_d + cop_off - cost_d
 
         rec = by_cty.setdefault(
             cty,
@@ -1842,11 +1914,15 @@ def _compute_ontario_county_impacts(
                 "census_operating_ratio_pct": round(op_ratio * 100.0, 2),
                 "goat_share_pct": round((cd_info["goat_share_naics_car"] if cd_info else 0.0) * 100.0, 2),
                 "grape_share_pct": round((cd_info["grape_share_car"] if cd_info else 0.0) * 100.0, 2),
-                "baseline_fcr": 0.0,
+                "raw_fcr": 0.0,
+                "raw_opex": 0.0,
                 "non_sm_fcr": 0.0,
                 "rmp_elig_fcr": 0.0,
                 "rmp_elig_shortfall": 0.0,
                 "allowable_shortfall": 0.0,
+                "raw_rev_delta": 0.0,
+                "raw_cost_delta": 0.0,
+                "baseline_fcr": 0.0,
                 "revenue_delta": 0.0,
                 "cost_delta": 0.0,
                 "brm_offset": 0.0,
@@ -1854,13 +1930,14 @@ def _compute_ontario_county_impacts(
                 "nci_delta": 0.0,
             },
         )
-        rec["baseline_fcr"] += val
-        rec["revenue_delta"] += (rev_d + cop_off)
-        rec["cost_delta"] += cost_d
-        rec["nci_delta"] += net_d
+        rec["raw_fcr"] += val
+        rec["raw_opex"] += val * op_ratio
+        rec["raw_rev_delta"] += (rev_d + cop_off)
+        rec["raw_cost_delta"] += cost_d
         if not cfg["supply_managed"] and grp != "cannabis":
             rec["non_sm_fcr"] += val
-            allow_cost_d = cost_d * 0.6847
+            # CRA RC4060 allowability applies strictly to non-interest OpEx (Line 9890 interest = 0% allowable!)
+            allow_cost_d = non_int_d * on_allow_opex_sh
             short_c = max(0.0, -(rev_d - allow_cost_d))
             rec["allowable_shortfall"] += short_c
             on_rmp_all = AGRISTABILITY_CALIBRATION["ontario_rmp_sdrm"]["rmp_eligible_sectors"] | AGRISTABILITY_CALIBRATION["ontario_rmp_sdrm"]["sdrm_eligible_sectors"]
@@ -1881,41 +1958,78 @@ def _compute_ontario_county_impacts(
             gr_hit = grape_tot_hit * float(cd_info.get("grape_share_car", 0.0))
             add_hit = g_hit + gr_hit
             if abs(add_hit) > 1e-6:
-                rec["revenue_delta"] += add_hit
-                rec["nci_delta"] += add_hit
+                rec["raw_rev_delta"] += add_hit
                 rec["allowable_shortfall"] += max(0.0, -add_hit)
                 rec["rmp_elig_shortfall"] += max(0.0, -gr_hit)
 
-    # Bug #3 Fix: Propagate commodity-weighted Ontario AgriStability (70%/85%), RMP/SDRM, fee scaling & APP across all 48 counties!
-    has_pol_on = not _is_status_quo_policy(req)
-    if req.enable_brm_stabilizers or has_pol_on:
-        on_brm_prof = emp["brm_app_profiles"]["ON"]
-        tot_non_sm_cty = max(1.0, sum(rec["non_sm_fcr"] for rec in by_cty.values()))
-        tot_allow_short_cty = sum(rec["allowable_shortfall"] for rec in by_cty.values())
-        tot_rmp_short_cty = sum(rec["rmp_elig_shortfall"] for rec in by_cty.values())
-        on_sim_focus = _simulate_single_geo(baseline, "ON", req)
-        f_idx = min(
-            req.policy_start_offset if (_is_zero_market_shock(req) and has_pol_on) else req.shock_start_offset,
-            len(on_sim_focus["shocked_rows"]) - 1,
-        )
-        fisc_on = on_sim_focus["shocked_rows"][f_idx].get("fiscal", _zero_fiscal())
-        ags_net_on = float(fisc_on["ags_net_producer_accrual_delta"])
-        rmp_net_on = float(fisc_on["rmp_sdrm_accrual_delta"])
-        fee_on = float(fisc_on["ags_fee_delta"])
-        app_sav_on = float(fisc_on["app_interest_savings"])
+    # Exact Scaling & Reconciliation to Active Provincial Ontario Focus-Year Accounts (sum(48 counties) == ON provincial!)
+    attr_on = focus_shock.get("attribution", _zero_attribution())
+    fisc_on = focus_shock.get("fiscal", _zero_fiscal())
+    target_fcr_on = float(focus_base["fcr"])
+    target_opex_on = float(focus_base["opex"])
+    target_rev_d = (
+        float(attr_on["price_revenue_delta"])
+        + float(attr_on["tariff_revenue_delta"])
+        + float(attr_on["fx_revenue_delta"])
+        + float(attr_on["cop_passthrough_delta"])
+    )
+    # Note: attribution cost deltas are stored as income impacts (negative = higher cost)
+    target_cost_d = -(
+        float(attr_on["input_cost_delta"])
+        + float(attr_on["counter_tariff_cost_delta"])
+        + float(attr_on["fx_cost_delta"])
+        + float(attr_on["interest_cost_delta"])
+    )
+    target_ags_cash = float(fisc_on.get("ags_cash_this_year", 0.0))
+    target_rmp_cash = float(fisc_on.get("rmp_cash_this_year", 0.0))
+    target_fee_drag = -float(attr_on["agristability_fee_delta"])
+    # Ensure cash BRM matches attr_on["brm_offset_delta"] identically even if rounding differs by cents
+    cash_brm_resid = float(attr_on["brm_offset_delta"]) - (target_ags_cash + target_rmp_cash)
+    target_ags_cash += cash_brm_resid
+    target_app_sav = float(attr_on["app_interest_savings_delta"])
 
-        for rec in by_cty.values():
-            w_non_sm = rec["non_sm_fcr"] / tot_non_sm_cty
-            w_ags = (rec["allowable_shortfall"] / tot_allow_short_cty) if tot_allow_short_cty > 1e4 else w_non_sm
-            w_rmp = (rec["rmp_elig_shortfall"] / tot_rmp_short_cty) if tot_rmp_short_cty > 1e4 else 0.0
-            c_brm = ags_net_on * w_ags + rmp_net_on * w_rmp - fee_on * w_non_sm
-            c_app = app_sav_on * w_non_sm
-            rec["brm_offset"] = c_brm
-            rec["app_savings"] = c_app
-            rec["nci_delta"] += c_brm + c_app
+    cty_list = list(by_cty.values())
+    raw_fcr_tot = max(1.0, sum(rec["raw_fcr"] for rec in cty_list))
+    raw_opex_tot = max(1.0, sum(rec["raw_opex"] for rec in cty_list))
+    g_fcr = target_fcr_on / raw_fcr_tot
+    g_opex = target_opex_on / raw_opex_tot
 
+    # 1. Scale baseline_fcr identically to ON focus-year FCR
+    for rec in cty_list:
+        rec["baseline_fcr"] = rec["raw_fcr"] * g_fcr
+
+    # 2. Reconcile revenue_delta & cost_delta without division-by-zero blowup on mixed-sign shocks
+    rev_scaled = [rec["raw_rev_delta"] * g_fcr for rec in cty_list]
+    rev_resid = target_rev_d - sum(rev_scaled)
+    abs_rev_sum = sum(abs(v) for v in rev_scaled)
+    for rec, v in zip(cty_list, rev_scaled):
+        w_r = (abs(v) / abs_rev_sum) if abs_rev_sum > 1.0 else (rec["raw_fcr"] / raw_fcr_tot)
+        rec["revenue_delta"] = v + rev_resid * w_r
+
+    cost_scaled = [rec["raw_cost_delta"] * g_opex for rec in cty_list]
+    cost_resid = target_cost_d - sum(cost_scaled)
+    abs_cost_sum = sum(abs(v) for v in cost_scaled)
+    for rec, v in zip(cty_list, cost_scaled):
+        w_c = (abs(v) / abs_cost_sum) if abs_cost_sum > 1.0 else (rec["raw_opex"] / raw_opex_tot)
+        rec["cost_delta"] = v + cost_resid * w_c
+
+    # 3. Allocate Ontario cash-lagged BRM (AgriStability + RMP/SDRM - Policy Fees) & APP Savings identically
+    tot_non_sm_cty = max(1.0, sum(rec["non_sm_fcr"] for rec in cty_list))
+    tot_rmp_fcr_cty = max(1.0, sum(rec["rmp_elig_fcr"] for rec in cty_list))
+    tot_allow_short_cty = sum(rec["allowable_shortfall"] for rec in cty_list)
+    tot_rmp_short_cty = sum(rec["rmp_elig_shortfall"] for rec in cty_list)
+
+    for rec in cty_list:
+        w_non_sm = rec["non_sm_fcr"] / tot_non_sm_cty
+        w_ags = (rec["allowable_shortfall"] / tot_allow_short_cty) if tot_allow_short_cty > 1e4 else w_non_sm
+        w_rmp = (rec["rmp_elig_shortfall"] / tot_rmp_short_cty) if tot_rmp_short_cty > 1e4 else (rec["rmp_elig_fcr"] / tot_rmp_fcr_cty)
+        rec["brm_offset"] = target_ags_cash * w_ags + target_rmp_cash * w_rmp - target_fee_drag * w_non_sm
+        rec["app_savings"] = target_app_sav * w_non_sm
+        rec["nci_delta"] = rec["revenue_delta"] - rec["cost_delta"] + rec["brm_offset"] + rec["app_savings"]
+
+    # Adjust final county by sub-cent rounding residual so rounded sums match provincial focus NCI to the cent
     res = []
-    for rec in by_cty.values():
+    for rec in cty_list:
         b_fcr = max(1.0, rec["baseline_fcr"])
         res.append(
             {
@@ -2428,6 +2542,32 @@ def simulate_forecast(baseline: dict[str, Any], req: ShockRequest) -> dict[str, 
             "Historical 2025 Counterfactual Mode: Anchored strictly to exact 2025 StatCan actuals + empirical provincial drift (zero double-counting with 2026 Q1–Q3 / H1 FIPI)."
         )
 
+    # Apply exact Constant 2025 CAD CPI deflator when basis == 'real' to drill-down panels as well
+    focus_defl = float(base_rows[focus_idx].get("deflator_to_2025", 1.0)) if req.basis == "real" else 1.0
+    ft_impacts = _compute_farm_type_impacts(baseline, geo, req)
+    if req.basis == "real" and abs(focus_defl - 1.0) > 1e-9:
+        ft_money_keys = ("baseline_revenue", "baseline_noi", "revenue_delta", "cost_delta", "brm_offset", "app_savings", "noi_delta")
+        ft_impacts = [
+            {
+                **row,
+                **{mk: round(float(row[mk]) * focus_defl, 2) for mk in ft_money_keys if mk in row and row[mk] is not None},
+            }
+            for row in ft_impacts
+        ]
+    s338_scaled = (
+        [
+            {**d, "delta_cad": round(float(d["delta_cad"]) * focus_defl, 2)}
+            for d in section338_details
+        ]
+        if (req.basis == "real" and abs(focus_defl - 1.0) > 1e-9)
+        else section338_details
+    )
+    on_county_impacts = (
+        _compute_ontario_county_impacts(baseline, req, focus_base=focus_base, focus_shock=focus_shock)
+        if geo == "ON"
+        else []
+    )
+
     return {
         "geo": geo,
         "geo_name": GEO_CODE_TO_NAME.get(geo, geo),
@@ -2472,10 +2612,10 @@ def simulate_forecast(baseline: dict[str, Any], req: ShockRequest) -> dict[str, 
         "mc_baseline": mc_base_scaled,
         "mc_shocked": mc_shocked_scaled,
         "waterfall": waterfall_steps,
-        "farm_type_impacts": _compute_farm_type_impacts(baseline, geo, req),
-        "ontario_county_impacts": _compute_ontario_county_impacts(baseline, req) if geo == "ON" else [],
+        "farm_type_impacts": ft_impacts,
+        "ontario_county_impacts": on_county_impacts,
         "provincial_comparison": provincial_comparison,
-        "section338_details": section338_details,
+        "section338_details": s338_scaled,
         "aafc_benchmark": baseline["aafc_benchmark"] if geo == "CA" else None,
         "boc_latest": baseline["boc_latest"],
         "wages_context": baseline["wages_context"].get(geo) or baseline["wages_context"].get("CA"),

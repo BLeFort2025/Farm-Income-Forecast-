@@ -123,9 +123,14 @@ def run_enterprise_budget_stress(req: EnterpriseStressRequest) -> dict[str, Any]
     try:
         base = get_cached_baseline()
         live_prime = float(base["boc_latest"].get("V80691311", {}).get("value", 4.95))
-        on_eff_rate = float(base["opex_2026"]["ON"]["ardl"].get("eff_rate_now_pct", 5.59))
+        on_ardl = base["opex_2026"]["ON"]["ardl"]
+        on_eff_rate = float(on_ardl.get("eff_rate_now_pct", 5.10))
+        on_yr1_pt = float(on_ardl.get("b2", 0.422)) + float(on_ardl.get("b3", 0.003))
         return stress_test_enterprise_budget(
-            req, live_prime_pct=live_prime, live_ontario_eff_rate_pct=on_eff_rate
+            req,
+            live_prime_pct=live_prime,
+            live_ontario_eff_rate_pct=on_eff_rate,
+            live_ontario_yr1_passthrough=on_yr1_pt,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -134,8 +139,11 @@ def run_enterprise_budget_stress(req: EnterpriseStressRequest) -> dict[str, Any]
 @router.post("/export/csv")
 def export_simulation_csv(req: ShockRequest) -> StreamingResponse:
     """Export baseline vs shocked forecast trajectory and attribution bridge as a clean CSV."""
-    base = get_cached_baseline()
-    sim = simulate_forecast(base, req)
+    try:
+        base = get_cached_baseline()
+        sim = simulate_forecast(base, req)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     buf = io.StringIO()
     writer = csv.writer(buf)

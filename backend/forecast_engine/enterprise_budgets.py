@@ -45,6 +45,7 @@ class EnterpriseStressRequest(BaseModel):
     shock_seed_pct: float = Field(0.0, ge=-40.0, le=80.0)
     shock_fertilizer_pct: float = Field(0.0, ge=-50.0, le=120.0)
     shock_pesticides_pct: float = Field(0.0, ge=-40.0, le=80.0)
+    shock_animal_health_pct: float = Field(0.0, ge=-40.0, le=80.0, description="Livestock veterinary, breeding & animal health cost shock (%)")
     shock_fuel_pct: float = Field(0.0, ge=-50.0, le=120.0)
     shock_feed_pct: float = Field(0.0, ge=-50.0, le=100.0)
     shock_repairs_pct: float = Field(0.0, ge=-30.0, le=80.0)
@@ -516,7 +517,8 @@ CURATED_ONTARIO_BUDGETS: dict[str, dict[str, Any]] = {
         "seed": 0.0,
         "establishment_capex": 0.0,
         "fertilizer": 0.0,
-        "pesticides": 7.50,                     # Health/Vet $5.55 + Breeding AI $1.95
+        "pesticides": 0.0,
+        "animal_health_vet": 7.50,              # Health/Vet $5.55 + Breeding AI $1.95 (isolated from crop pesticides!)
         "feed_livestock": 157.56,               # Total Feed $155.70 (Oct 2026) + Net Gilt Replacement $1.86
         "feed_portion_only": 155.70,
         "feeder_purchase_portion": 1.86,
@@ -551,7 +553,8 @@ CURATED_ONTARIO_BUDGETS: dict[str, dict[str, Any]] = {
         "seed": 2.03,
         "establishment_capex": 0.0,
         "fertilizer": 2.53,
-        "pesticides": 10.55,                    # $0.59 crop prot + $2.70 vet + $1.46 AI + $2.61 dairy supplies + $3.19 other dairy
+        "pesticides": 0.59,                     # $0.59 crop protection only
+        "animal_health_vet": 9.96,              # $2.70 vet + $1.46 AI + $2.61 dairy supplies + $3.19 other dairy (isolated from crop pesticides!)
         "feed_livestock": 22.32,                # $21.27 purchased feed + $1.05 dairy livestock purchases
         "feed_portion_only": 21.27,
         "feeder_purchase_portion": 1.05,
@@ -678,7 +681,8 @@ def _load_live_omafa_budgets_and_empirical_shares() -> tuple[dict[str, dict[str,
             "seed": 0.0,
             "establishment_capex": 0.0,
             "fertilizer": 0.0,
-            "pesticides": bm.get("Health & Veterinary", 40.0),
+            "pesticides": 0.0,
+            "animal_health_vet": bm.get("Health & Veterinary", 40.0),
             "feed_livestock": bm.get("Feeder Calf Purchase", 2430.40) + bm.get("Death Loss Allowance", 32.25) + bm.get("Feed (Corn, Hay, Silage, Supplement)", 935.82),
             "feed_portion_only": bm.get("Feed (Corn, Hay, Silage, Supplement)", 935.82),
             "feeder_purchase_portion": bm.get("Feeder Calf Purchase", 2430.40) + bm.get("Death Loss Allowance", 32.25),
@@ -729,7 +733,8 @@ def _load_live_omafa_budgets_and_empirical_shares() -> tuple[dict[str, dict[str,
             "seed": 0.0,
             "establishment_capex": 0.0,
             "fertilizer": 0.0,
-            "pesticides": round(health_sup, 2),
+            "pesticides": 0.0,
+            "animal_health_vet": round(health_sup, 2),
             "feed_livestock": round(sm.get("Feed & Bedding", 302.90) + sm.get("Livestock Replacement (Rams)", 3.50), 2),
             "feed_portion_only": round(sm.get("Feed & Bedding", 302.90), 2),
             "feeder_purchase_portion": round(sm.get("Livestock Replacement (Rams)", 3.50), 2),
@@ -812,6 +817,7 @@ def stress_test_enterprise_budget(
     req: EnterpriseStressRequest,
     live_prime_pct: float = 4.95,
     live_ontario_eff_rate_pct: float | None = None,
+    live_ontario_yr1_passthrough: float | None = None,
 ) -> dict[str, Any]:
     """Run a 100%-reconciled Ontario enterprise budget stress test with zero uncalibrated heuristics."""
     all_b, emp_meta = _get_all_budgets_with_meta()
@@ -827,6 +833,7 @@ def stress_test_enterprise_budget(
     b_capex = float(b["establishment_capex"])
     b_fert = float(b["fertilizer"])
     b_pest = float(b["pesticides"])
+    b_vet = float(b.get("animal_health_vet", 0.0))
     b_feed_liv = float(b["feed_livestock"])
     b_feed_only = float(b.get("feed_portion_only", b_feed_liv))
     b_feeder_only = float(b.get("feeder_purchase_portion", 0.0))
@@ -862,6 +869,7 @@ def stress_test_enterprise_budget(
     n_capex = b_capex  # Establishment tree capex is NOT shocked as annual seed
     n_fert = b_fert * (1.0 + req.shock_fertilizer_pct / 100.0)
     n_pest = b_pest * (1.0 + req.shock_pesticides_pct / 100.0)
+    n_vet = b_vet * (1.0 + req.shock_animal_health_pct / 100.0)
     n_feed_liv = b_feeder_only + b_feed_only * (1.0 + req.shock_feed_pct / 100.0)
     n_fuel = b_fuel * (1.0 + req.shock_fuel_pct / 100.0)
     n_rep = b_rep * (1.0 + req.shock_repairs_pct / 100.0)
@@ -904,18 +912,22 @@ def stress_test_enterprise_budget(
         r0_op_pct = max(2.0, float(live_prime_pct) + 0.75)
         op_rate_source = f"BoC Prime {float(live_prime_pct):.2f}% + 0.75% (corn2.xlsx Row 60 spread)"
     r_new_op_pct = max(0.5, r0_op_pct + req.shock_interest_bps / 100.0)
-    base_wc = b_seed + b_fert + b_pest + b_feed_liv + b_fuel + b_rep + b_cust + b_lab + b_dsm + b_ins + b_rent
-    new_wc = n_seed + n_fert + n_pest + n_feed_liv + n_fuel + n_rep + n_cust + n_lab + n_dsm + n_ins + n_rent
+    # Exclude cash land rent (`b_rent`) from operating working-capital ratio (corn2.xlsx Row 60 covers variable inputs only!)
+    base_wc = b_seed + b_fert + b_pest + b_vet + b_feed_liv + b_fuel + b_rep + b_cust + b_lab + b_dsm + b_ins
+    new_wc = n_seed + n_fert + n_pest + n_vet + n_feed_liv + n_fuel + n_rep + n_cust + n_lab + n_dsm + n_ins
     wc_ratio = (new_wc / base_wc) if base_wc > 1.0 else 1.0
     n_op_int = b_op_int * wc_ratio * (r_new_op_pct / r0_op_pct)
 
     # Optional Ontario ACC APP Interest-Free Cash-Advance Offset (strictly ineligible on supply-managed Dairy!)
+    # Priced at ACC's statutory Prime interest-bearing rate (BoC Prime + shock), NOT workbook commercial rates (e.g. 8.20%)!
     app_eligible = not req.enterprise_key.startswith("odfap_ontario_dairy")
     app_applied = bool(req.enable_app_interest_free and app_eligible)
     app_eligible_principal_whole = 0.0
     app_incremental_principal_whole = 0.0
     app_savings_per_unit = 0.0
     app_admin_fee_per_unit = 0.0
+    marginal_fee_whole = 0.0
+    r_acc_prime_pct = max(0.5, float(live_prime_pct) + req.shock_interest_bps / 100.0)
     base_rev = float(b["gross_revenue"])
     new_rev = base_rev * (1.0 + req.shock_output_price_pct / 100.0)
     if app_applied and n_units > 0.0 and new_rev > 1.0:
@@ -927,9 +939,9 @@ def stress_test_enterprise_budget(
         app_eligible_principal_whole = min(float(req.app_limit_cad), ampa_ceiling)
         base_if_whole = min(float(req.app_baseline_limit_cad), ampa_ceiling)
         app_incremental_principal_whole = max(0.0, app_eligible_principal_whole - base_if_whole)
-        # Savings bounded by actual whole-farm operating interest at shocked rate (cannot turn operating interest negative)
-        raw_whole_savings = app_incremental_principal_whole * (r_new_op_pct / 100.0) * dur_yr
-        # Apply ACC $675 flat admin fee only when entering from $0 baseline; intensive expansion ($100k -> $350k) = $0 marginal fee!
+        # Savings priced at ACC Prime rate, bounded by actual whole-farm operating interest (cannot turn operating interest negative)
+        raw_whole_savings = app_incremental_principal_whole * (r_acc_prime_pct / 100.0) * dur_yr
+        # Apply ACC $675 flat admin fee only when entering from $0 baseline; intensive expansion ($100k/$250k -> $350k) = $0 marginal fee!
         marginal_fee_whole = acc_flat_fee if req.app_baseline_limit_cad < 1.0 else 0.0
         whole_op_int_before = n_op_int * n_units
         eff_whole_savings = min(whole_op_int_before, raw_whole_savings)
@@ -937,7 +949,7 @@ def stress_test_enterprise_budget(
         app_admin_fee_per_unit = marginal_fee_whole / n_units
         n_op_int = max(0.0, n_op_int - app_savings_per_unit) + app_admin_fee_per_unit
 
-    # Term-Loan Interest (only present when officially published in OMAFA workbook!) reprices at empirical Yr-1 ARDL ramp
+    # Term-Loan Interest (only present when officially published in OMAFA workbook!) reprices at live Ontario Yr-1 ARDL ramp
     # Anchored to published workbook investment rate (acceleweflock.xlsx CapitalInvestment!D50 6.00%) or live Ontario ARDL eff rate
     pub_term_rate = b.get("term_rate_published_pct")
     if pub_term_rate is not None and float(pub_term_rate) > 0.5:
@@ -946,7 +958,12 @@ def stress_test_enterprise_budget(
         r0_term_pct = float(live_ontario_eff_rate_pct)
     else:
         r0_term_pct = r0_op_pct
-    r_new_term_pct = max(0.5, r0_term_pct + (req.shock_interest_bps / 100.0) * EMPIRICAL_RATE_PASSTHROUGH_RAMP[0])
+    on_yr1_pt = (
+        float(live_ontario_yr1_passthrough)
+        if (live_ontario_yr1_passthrough is not None and 0.05 < float(live_ontario_yr1_passthrough) <= 1.0)
+        else EMPIRICAL_RATE_PASSTHROUGH_RAMP[0]
+    )
+    r_new_term_pct = max(0.5, r0_term_pct + (req.shock_interest_bps / 100.0) * on_yr1_pt)
     n_term_int = b_term_int * (r_new_term_pct / r0_term_pct)
     n_ovh = b_ovh
 
@@ -954,7 +971,8 @@ def stress_test_enterprise_budget(
         ("Seed / Plants / Growing Media", "Variable", b_seed, n_seed),
         ("Orchard Establishment CapEx (Trees/Trellis)", "Capital", b_capex, n_capex),
         ("Fertilizer, Nutrients & Lime", "Variable", b_fert, n_fert),
-        ("Pesticides, Biological IPM & Animal Health", "Variable", b_pest, n_pest),
+        ("Pesticides & Biological IPM", "Variable", b_pest, n_pest),
+        ("Animal Health, Veterinary & Breeding", "Variable", b_vet, n_vet),
         ("Feed & Feeder Livestock Purchases", "Variable", b_feed_liv, n_feed_liv),
         ("Machinery & Heating Fuel / Energy", "Variable", b_fuel, n_fuel),
         ("Machinery & Building Repairs", "Variable", b_rep, n_rep),
@@ -1028,10 +1046,16 @@ def stress_test_enterprise_budget(
             f"Opt-in custom-work pass-through active using 4-operation OMAFA/ASABE cost shares @ ${asabe_spec['diesel_cad_per_l']:.2f}/L diesel (Fuel {asabe_spec['fuel']*100:.1f}%, Repairs {asabe_spec['repairs']*100:.1f}%, Labour {asabe_spec['labour']*100:.1f}%, Fixed/Mgmt {asabe_spec['fixed_mgmt']*100:.1f}%). {asabe_spec['citation']}"
         )
     if app_applied:
+        fee_clause = (
+            f"ACC Ontario ${marginal_fee_whole:,.0f} flat admin fee applied on new entry"
+            if marginal_fee_whole > 0.0
+            else "ACC Ontario $675 flat fee = $0 marginal on intensive expansion"
+        )
+        net_app_whole = (app_savings_per_unit - app_admin_fee_per_unit) * n_units
         methodology_notes.append(
             f"Ontario ACC APP Interest-Free Offset active: AMPA s. 19(2) 48.5% collateral ceiling caps eligible advance at ${app_eligible_principal_whole:,.0f} "
-            f"(incremental tranche vs ${req.app_baseline_limit_cad:,.0f} baseline = ${app_incremental_principal_whole:,.0f} over 10.5 mo @ {r_new_op_pct:.2f}% operating rate; "
-            f"ACC Ontario $675 flat fee = $0 marginal on intensive expansion), saving ${app_savings_per_unit * n_units:,.0f} whole-farm (${app_savings_per_unit:.2f}/{b['unit_name']})."
+            f"(incremental tranche vs ${req.app_baseline_limit_cad:,.0f} baseline = ${app_incremental_principal_whole:,.0f} over 10.5 mo @ {r_acc_prime_pct:.2f}% ACC Prime rate; "
+            f"{fee_clause}), delivering ${net_app_whole:,.0f} net whole-farm savings (${(app_savings_per_unit - app_admin_fee_per_unit):.2f}/{b['unit_name']})."
         )
     elif req.enable_app_interest_free and not app_eligible:
         methodology_notes.append(

@@ -17,6 +17,7 @@ interface GeographyViewProps {
 type GeoMode = 'provinces' | 'census' | 'ontario_omafa';
 
 const registeredMaps = new Set<string>();
+let cachedOntarioGeoFeatures: any[] = [];
 
 function normalizeCountyKey(name: string): string {
   return name
@@ -58,17 +59,21 @@ export const GeographyView: React.FC<GeographyViewProps> = ({ geo, year, basis, 
 
   // Loaded GeoJSON readiness flags
   const [mapReady, setMapReady] = useState<Record<string, boolean>>({});
-  const [ontarioGeoFeatures, setOntarioGeoFeatures] = useState<any[]>([]);
+  const [ontarioGeoFeatures, setOntarioGeoFeatures] = useState<any[]>(() => cachedOntarioGeoFeatures);
 
   const ensureMap = async (layer: 'provinces' | 'car' | 'cd' | 'ontario_cd', filterPrUid?: string) => {
     const regKey = filterPrUid ? `${layer}_${filterPrUid}` : layer;
     if (registeredMaps.has(regKey)) {
+      if (layer === 'ontario_cd' && cachedOntarioGeoFeatures.length > 0 && ontarioGeoFeatures.length === 0) {
+        setOntarioGeoFeatures(cachedOntarioGeoFeatures);
+      }
       setMapReady((m) => ({ ...m, [regKey]: true }));
       return;
     }
     const gj = await apiGet<any>(`/api/geo/${layer}`);
     if (layer === 'ontario_cd') {
-      setOntarioGeoFeatures(gj.features || []);
+      cachedOntarioGeoFeatures = gj.features || [];
+      setOntarioGeoFeatures(cachedOntarioGeoFeatures);
     }
     const filtered = filterPrUid
       ? {

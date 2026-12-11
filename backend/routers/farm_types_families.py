@@ -360,7 +360,7 @@ def get_balance_sheet(
                MAX(CASE WHEN b.item = 'Total liabilities' THEN b.{vcol} END) AS liabilities,
                MAX(CASE WHEN b.item = 'Equity' THEN b.{vcol} END) AS equity,
                MAX(CASE WHEN b.item = 'Farm real estate' THEN b.{vcol} END) AS real_estate,
-               MAX(CASE WHEN b.item = 'Solvency ratio: debt' THEN b.value_nominal END) AS debt_to_asset,
+               MAX(CASE WHEN b.item = 'Solvency ratio: debt' THEN b.value_nominal * 100.0 END) AS debt_to_asset,
                MAX(CASE WHEN b.item = 'Efficiency ratio: interest coverage' THEN b.value_nominal END) AS interest_coverage,
                MAX(n.{vcol}) AS nci
         FROM balance_sheet b

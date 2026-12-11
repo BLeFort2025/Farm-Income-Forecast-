@@ -43,7 +43,20 @@ export async function apiPostJson<T>(path: string, body: unknown, signal?: Abort
   return resp.json() as Promise<T>;
 }
 
-export function exportCsvUrl(dataset: string, geo: string, year: number, basis: string): string {
+export function exportCsvUrl(
+  dataset: string,
+  geo: string,
+  year: number,
+  basis: string,
+  extra?: Record<string, string | number | undefined | null>
+): string {
   const params = new URLSearchParams({ dataset, geo, year: String(year), basis });
+  if (extra) {
+    Object.entries(extra).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && String(v).trim() !== '') {
+        params.set(k, String(v));
+      }
+    });
+  }
   return `/api/export/csv?${params.toString()}`;
 }

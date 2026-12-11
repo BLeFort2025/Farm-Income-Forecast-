@@ -446,3 +446,162 @@ def test_brm_policy_reforms_85pct_and_app_350k_statutory_invariants():
     assert dairy_app["app_eligible"] is False
     assert dairy_app["app_active"] is False
     assert dairy_app["app_whole_farm_savings"] == 0.0
+
+
+def test_track_a_correctness_reconciliation_and_security_invariants(monkeypatch):
+    """Regression suite locking in every Track A P0 accounting, county reconciliation, enterprise, and security fix."""
+    from backend.forecast_engine.baseline import build_all_provincial_baselines
+    from backend.forecast_engine.brm_policy import compute_ampa_s19_ceiling_multiplier
+
+    # 1. AMPA s. 19(2) Double Bug Fix: n_farms > 0 from 'Farms reporting' + farm_count_share weighting
+    b5 = build_all_provincial_baselines(5)
+    for g, min_2m_avg in (("CA", 6_000_000.0), ("ON", 7_000_000.0)):
+        rcs = b5["empirical_params"]["brm_app_profiles"][g]["atdp_rev_classes_comm"]
+        top_cls = next(r for r in rcs if "2,000,000" in r["revenue_class"])
+        assert top_cls["n_farms"] > 0
+        assert top_cls["avg_rev_per_farm"] > min_2m_avg
+        assert "farm_count_share" in top_cls
+        mult_30 = compute_ampa_s19_ceiling_multiplier(rcs, 350_000.0, -0.30)
+        assert 0.65 < mult_30 < 0.82, f"{g} farm_count-weighted AMPA mult={mult_30}"
+
+    # 2. Zero Phantom Interest Tax on Interest-Free APP Debt Expansion (Years 1-5)
+    r_app = client.post(
+        "/api/forecast/simulate",
+        json={
+            "geo": "CA",
+            "horizon": 5,
+            "policy_start_offset": 1,
+            "app_interest_free_limit_cad": 350_000.0,
+            "app_baseline_regime": "ampa_statutory_100k",
+            "include_mc": False,
+        },
+    ).json()
+    for row in r_app["shocked_series"]:
+        assert abs(row["attribution"]["interest_cost_delta"]) < 1e-6, f"Phantom interest in {row['year']}: {row['attribution']}"
+
+    # 3. Zero Phantom Input Gain on Pure FX Shock (Pro-Rata Hotelling Attribution)
+    r_fx = client.post(
+        "/api/forecast/simulate",
+        json={"geo": "CA", "horizon": 5, "shock_start_offset": 0, "fx_usdcad_pct": 10.0, "include_mc": False},
+    ).json()
+    for row in r_fx["shocked_series"]:
+        assert abs(row["attribution"]["input_cost_delta"]) < 1e-6, f"Phantom input gain in {row['year']}: {row['attribution']}"
+    wf = r_fx["waterfall"]
+    assert abs(wf[0]["value"] + sum(s["value"] for s in wf[1:-1]) - wf[-1]["value"]) < 5.0
+
+    # 4. 48 Ontario Counties Exact Reconciliation (Nominal, Real, and Mixed-Sign Shocks) + basis="real" Drill-Down Scaling
+    mix_payload = {
+        "geo": "ON",
+        "horizon": 5,
+        "shock_start_offset": 1,
+        "policy_start_offset": 1,
+        "grains_oilseeds_pct": -20.0,
+        "cattle_pct": 18.0,
+        "fertilizer_pct": 25.0,
+        "targeted_section338_active": True,
+        "agristability_trigger_pct": 85.0,
+        "app_interest_free_limit_cad": 350_000.0,
+        "include_mc": False,
+    }
+    r_on_nom = client.post("/api/forecast/simulate", json={**mix_payload, "basis": "nominal"}).json()
+    r_on_real = client.post("/api/forecast/simulate", json={**mix_payload, "basis": "real"}).json()
+    for res in (r_on_nom, r_on_real):
+        ctys = res["ontario_county_impacts"]
+        assert len(ctys) == 48
+        foc_yr = res["focus_year"]
+        foc_base = next(x for x in res["baseline_series"] if x["year"] == foc_yr)
+        assert abs(sum(c["baseline_fcr"] for c in ctys) - foc_base["fcr"]) < 5.0
+        assert abs(sum(c["nci_delta"] for c in ctys) - res["kpis"]["focus_year_nci_delta"]) < 5.0
+    # Strict Constant 2025 CAD deflation across farm_type_impacts, ontario_county_impacts & section338_details
+    ft_nom = next(x for x in r_on_nom["farm_type_impacts"] if "Oilseed" in x["farm_type"])
+    ft_real = next(x for x in r_on_real["farm_type_impacts"] if "Oilseed" in x["farm_type"])
+    assert abs(ft_real["noi_delta"]) < abs(ft_nom["noi_delta"]) * 0.99
+    s338_nom = sum(abs(x["delta_cad"]) for x in r_on_nom["section338_details"])
+    s338_real = sum(abs(x["delta_cad"]) for x in r_on_real["section338_details"])
+    assert s338_real < s338_nom * 0.99
+
+    # 5. Counter-Tariff Remission Sunset Date (2028-07-01) Enforced Per Year (2027 < 2028 < 2029)
+    r_ct = client.post(
+        "/api/forecast/simulate",
+        json={
+            "geo": "ON",
+            "horizon": 5,
+            "shock_start_offset": 1,
+            "canada_counter_tariff_pct": 25.0,
+            "counter_tariff_remission_active": True,
+            "enable_hotelling_response": False,
+            "include_mc": False,
+        },
+    ).json()
+    ct_ratios = {}
+    for s, b in zip(r_ct["shocked_series"], r_ct["baseline_series"]):
+        if s["year"] in (2027, 2028, 2029):
+            ct_ratios[s["year"]] = abs(s["attribution"]["counter_tariff_cost_delta"]) / b["non_interest_opex"]
+    assert ct_ratios[2027] < ct_ratios[2028] < ct_ratios[2029], f"Sunset ramp failed: {ct_ratios}"
+
+    # 6. Quebec ASRA Shock-Year Fiscal Symmetry (No Phantom Downturn Profit Under Status-Quo 70%)
+    r_qc = client.post(
+        "/api/forecast/simulate",
+        json={
+            "geo": "QC",
+            "horizon": 5,
+            "shock_start_offset": 1,
+            "hogs_pct": -25.0,
+            "grains_oilseeds_pct": -20.0,
+            "agristability_trigger_pct": 70.0,
+            "include_mc": False,
+        },
+    ).json()
+    assert r_qc["fiscal_cost_summary"]["annual_focus"]["provincial_net_fiscal_accrual"] >= 0.0
+
+    # 7. Enterprise Budget Fixes: Vet Isolation, ACC Prime APP Rate & Rent-Free Operating WC Ratio
+    for liv_key in ("omafa_beef_calf_finish_2025", "omafa_sheep_ewe_flock_2024", "omafa_swine_farrow_to_finish_oct2026"):
+        r_liv = client.post(
+            "/api/forecast/enterprise-budgets/stress",
+            json={"enterprise_key": liv_key, "shock_pesticides_pct": 40.0},
+        ).json()
+        assert abs(r_liv["summary"]["cost_delta_per_unit"]) < 0.01, f"Pesticides leaked into {liv_key}"
+    # Corn operating interest under +25% fertilizer must not be diluted by toggling market land rent
+    c_no_rent = client.post(
+        "/api/forecast/enterprise-budgets/stress",
+        json={"enterprise_key": "omafa_grain_corn_conv_2026", "shock_fertilizer_pct": 25.0, "include_market_land_rent": False},
+    ).json()
+    c_with_rent = client.post(
+        "/api/forecast/enterprise-budgets/stress",
+        json={"enterprise_key": "omafa_grain_corn_conv_2026", "shock_fertilizer_pct": 25.0, "include_market_land_rent": True},
+    ).json()
+    op_no = next(li["shocked_per_unit"] for li in c_no_rent["line_items"] if "Operating Interest" in li["item"])
+    op_with = next(li["shocked_per_unit"] for li in c_with_rent["line_items"] if "Operating Interest" in li["item"])
+    assert abs(op_no - op_with) < 0.01
+    # Sheep APP savings must use ACC Prime rate (~4.95%), not workbook 8.20%
+    ewe_app = client.post(
+        "/api/forecast/enterprise-budgets/stress",
+        json={"enterprise_key": "omafa_sheep_ewe_flock_2024", "scale_units": 1000, "enable_app_interest_free": True, "app_limit_cad": 250_000.0, "app_baseline_limit_cad": 100_000.0},
+    ).json()
+    assert "ACC Prime rate" in " ".join(ewe_app["methodology_notes"])
+
+    # 8. API Security, GZip Compression, County share_pct Denominator, Balance Sheet Scale & CSV Filter Parity
+    gz_resp = client.get("/api/expenses?geo=ON&year=2025", headers={"Accept-Encoding": "gzip"})
+    assert gz_resp.status_code == 200
+    assert gz_resp.headers.get("content-encoding") == "gzip"
+
+    monkeypatch.setenv("ALLOW_WEB_SYNC", "false")
+    sync_resp = client.post("/api/updates/sync")
+    assert sync_resp.status_code == 403
+
+    csv_inj = client.get("/api/export/csv?dataset=balance_sheet&geo=ON;bad%20name&year=2025")
+    assert csv_inj.status_code == 200
+    cd_hdr = csv_inj.headers.get("content-disposition", "")
+    assert ";" not in cd_hdr.split("filename=")[-1] and " " not in cd_hdr.split("filename=")[-1]
+
+    csv_ffs = client.get("/api/export/csv?dataset=balance_sheet&geo=ON&year=2025&farm_type=Dairy")
+    assert csv_ffs.status_code == 200
+    assert "32-10-0102-01" in csv_ffs.text and "Dairy" in csv_ffs.text
+
+    honey = client.get("/api/geography/ontario-counties?year=2025&commodity=Honey").json()
+    honey_share_sum = sum(c["share_pct"] or 0.0 for c in honey["counties"])
+    assert honey_share_sum < 85.0, f"Suppressed counties inflated Honey share sum to {honey_share_sum}%"
+
+    bs_on = client.get("/api/balance-sheet?geo=ON&year=2025").json()
+    assert bs_on["history"][-1]["debt_to_asset"] > 5.0  # Percentage scale matching headline
+

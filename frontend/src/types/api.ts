@@ -65,6 +65,7 @@ export interface MetaResponse {
     row_count: number;
     synced_at: string;
   }>;
+  web_sync_enabled?: boolean;
 }
 
 export interface UpdateCheckResponse {
@@ -72,6 +73,7 @@ export interface UpdateCheckResponse {
   total_sources: number;
   updates_count: number;
   up_to_date: boolean;
+  web_sync_enabled?: boolean;
   updates_available: Array<{
     source_id: string;
     provider: string;

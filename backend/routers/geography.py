@@ -227,7 +227,19 @@ def get_ontario_counties(
         """,
         [eff_year - 1, eff_year, commodity],
     )
-    prov_tot = sum(float(c["current"] or 0.0) for c in counties)
+    prov_row = query_one(
+        f"""
+        SELECT {vcol} AS prov_val
+        FROM omafa_ontario_county_fcr
+        WHERE year = ? AND row_type = 'province' AND commodity = ?
+        LIMIT 1
+        """,
+        [eff_year, commodity],
+    )
+    county_sum = sum(float(c["current"] or 0.0) for c in counties)
+    prov_val = float(prov_row["prov_val"]) if (prov_row and prov_row["prov_val"] is not None and float(prov_row["prov_val"]) > 0) else 0.0
+    # Use official provincial total as denominator so suppressed counties don't artificially inflate published county shares
+    prov_tot = prov_val if prov_val > 0 else county_sum
     for c in counties:
         c["diff"] = (c["current"] - c["prior"]) if (c["current"] is not None and c["prior"] is not None) else None
         c["pct_change"] = (

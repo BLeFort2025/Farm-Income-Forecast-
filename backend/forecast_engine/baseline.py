@@ -1363,11 +1363,11 @@ def _load_brm_and_app_empirical_profiles(con: duckdb.DuckDBPyConnection) -> dict
             GROUP BY geo_code
         )
         SELECT f.geo_code, f.revenue_class,
-               SUM(CASE WHEN f.metric = 'Revenue - Total operating revenues' THEN COALESCE(f.value_nominal, 0.0) ELSE 0.0 END) AS rev,
-               SUM(CASE WHEN f.metric = 'Number of farms' THEN COALESCE(f.value_nominal, 0.0) ELSE 0.0 END) AS n_farms
+               SUM(CASE WHEN f.metric = 'Revenue - Total operating revenues' AND f.estimate_type = 'Total estimate' THEN COALESCE(f.value_nominal, 0.0) ELSE 0.0 END) AS rev,
+               SUM(CASE WHEN f.metric = 'Number of farms' AND f.estimate_type = 'Farms reporting' THEN COALESCE(f.value_nominal, 0.0) ELSE 0.0 END) AS n_farms
         FROM farm_type_financials f
         JOIN latest_yr l ON f.geo_code = l.geo_code AND f.year = l.max_y
-        WHERE f.estimate_type = 'Total estimate'
+        WHERE f.estimate_type IN ('Total estimate', 'Farms reporting')
           AND f.revenue_class <> 'All revenue classes'
           AND f.farm_type NOT IN ('All Farm Types', 'All Crop Farms', 'All Livestock Farms', 'Dairy', 'Poultry & Eggs')
           AND f.metric IN ('Revenue - Total operating revenues', 'Number of farms')
@@ -1390,13 +1390,16 @@ def _load_brm_and_app_empirical_profiles(con: duckdb.DuckDBPyConnection) -> dict
     def _normalize_rc(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
         # Filter strictly to commercial brackets >= $100k (relevant to >$100k APP tranches)
         comm = [e for e in entries if e["avg_rev_per_farm"] >= 100_000.0]
-        tot = sum(e["total_rev"] for e in comm)
-        if tot <= 1.0:
+        tot_rev = sum(e["total_rev"] for e in comm)
+        tot_farms = sum(e["n_farms"] for e in comm)
+        if tot_rev <= 1.0:
             return []
         return [
             {
                 "revenue_class": e["revenue_class"],
-                "rev_share": round(e["total_rev"] / tot, 6),
+                "rev_share": round(e["total_rev"] / tot_rev, 6),
+                "farm_count_share": round(e["n_farms"] / tot_farms, 6) if tot_farms > 0.0 else round(e["total_rev"] / tot_rev, 6),
+                "n_farms": round(e["n_farms"], 1),
                 "avg_rev_per_farm": round(e["avg_rev_per_farm"], 2),
             }
             for e in comm

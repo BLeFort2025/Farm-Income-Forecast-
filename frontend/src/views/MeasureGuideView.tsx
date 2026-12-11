@@ -158,15 +158,18 @@ export const MeasureGuideView: React.FC<MeasureGuideViewProps> = ({ meta, geo, y
           <ul className="space-y-1.5 text-xs text-[#1A242B]">
             <li className="flex items-center gap-2">
               <CheckCircle2 className="w-3.5 h-3.5 text-[#334B58] shrink-0" />
-              Quarterly Farm Cash Receipts through <strong>{meta.latest_quarterly_receipts}</strong> (`32-10-0046-01`)
+              Quarterly Farm Cash Receipts through <strong>{meta.latest_quarterly_receipts}</strong> (
+              <code className="font-mono text-[11px] bg-[#EDE6DE]/70 px-1 rounded">32-10-0046-01</code>)
             </li>
             <li className="flex items-center gap-2">
               <CheckCircle2 className="w-3.5 h-3.5 text-[#334B58] shrink-0" />
-              Monthly Farm Product Price Index through <strong>{meta.latest_fppi}</strong> (`32-10-0098-01`)
+              Monthly Farm Product Price Index through <strong>{meta.latest_fppi}</strong> (
+              <code className="font-mono text-[11px] bg-[#EDE6DE]/70 px-1 rounded">32-10-0098-01</code>)
             </li>
             <li className="flex items-center gap-2">
               <CheckCircle2 className="w-3.5 h-3.5 text-[#334B58] shrink-0" />
-              Quarterly Farm Input Price Index through <strong>{meta.latest_fipi}</strong> (`18-10-0258-01`)
+              Quarterly Farm Input Price Index through <strong>{meta.latest_fipi}</strong> (
+              <code className="font-mono text-[11px] bg-[#EDE6DE]/70 px-1 rounded">18-10-0258-01</code>)
             </li>
           </ul>
         </div>

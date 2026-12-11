@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
@@ -13,6 +14,13 @@ from backend.db import query_dicts
 
 router = APIRouter(prefix="/api", tags=["export-forecast"])
 
+_SAFE_TOKEN_RE = re.compile(r"[^A-Za-z0-9_-]+")
+
+
+def _safe_filename_token(raw: str, fallback: str = "all") -> str:
+    cleaned = _SAFE_TOKEN_RE.sub("_", (raw or "").strip()).strip("_")
+    return cleaned[:40] if cleaned else fallback
+
 
 @router.get("/export/csv")
 def export_csv(
@@ -20,6 +28,10 @@ def export_csv(
     geo: str = Query("CA"),
     year: int = Query(2025),
     basis: str = Query("nominal", pattern="^(nominal|real)$"),
+    sector: str | None = Query(None),
+    farm_type: str | None = Query(None),
+    revenue_class: str | None = Query(None),
+    estimate_type: str | None = Query(None),
 ) -> StreamingResponse:
     vcol = "value_real" if basis == "real" else "value_nominal"
     basis_lbl = "Constant 2025 CAD" if basis == "real" else "Nominal CAD"
@@ -80,31 +92,60 @@ def export_csv(
         )
         source_note = f"Source: Statistics Canada Table 32-10-0136-01 (ATDP) | Basis: {basis_lbl}"
     elif dataset == "balance_sheet":
-        rows = query_dicts(
-            f"""
-            SELECT year, geo_name AS Geography, item AS Balance_Sheet_Item, uom AS Unit,
-                   {vcol} AS Value, status AS StatCan_Status
-            FROM balance_sheet
-            WHERE geo_code = ? AND year >= 1995
-            ORDER BY year DESC, item
-            """,
-            [geo],
-        )
-        source_note = f"Source: Statistics Canada Table 32-10-0056-01 (Balance sheet of agricultural sector) | Basis: {basis_lbl}"
+        if farm_type and farm_type not in ("All Farm Types", "Total, all farm types"):
+            ffs_geo = "ATL" if geo in ("NL", "PE", "NS", "NB") else geo
+            rows = query_dicts(
+                f"""
+                SELECT year, geo_name AS Geography, farm_type AS Farm_Type, item AS Balance_Sheet_Item,
+                       uom AS Unit, {vcol} AS Value_CAD, status AS StatCan_Status
+                FROM farm_type_balance_sheet
+                WHERE geo_code = ? AND farm_type = ?
+                ORDER BY year DESC, item
+                """,
+                [ffs_geo, farm_type],
+            )
+            source_note = (
+                f"Source: Statistics Canada Table 32-10-0102-01 (Farm Financial Survey, {farm_type}) | Basis: {basis_lbl}"
+            )
+        else:
+            rows = query_dicts(
+                f"""
+                SELECT year, geo_name AS Geography, item AS Balance_Sheet_Item, uom AS Unit,
+                       {vcol} AS Value, status AS StatCan_Status
+                FROM balance_sheet
+                WHERE geo_code = ? AND year >= 1995
+                ORDER BY year DESC, item
+                """,
+                [geo],
+            )
+            source_note = f"Source: Statistics Canada Table 32-10-0056-01 (Balance sheet of agricultural sector) | Basis: {basis_lbl}"
     elif dataset == "farm_families":
+        eff_sector = sector or "Total, all sectors"
+        eff_est = estimate_type or "Average per farm family"
+        eff_rc = revenue_class or "All revenue classes"
+        params_ff: list[Any] = [geo, eff_sector, eff_est]
+        where_extra = ""
+        if eff_rc != "ALL":
+            where_extra += " AND revenue_class = ?"
+            params_ff.append(eff_rc)
+        if farm_type and farm_type not in ("All Farm Types", "Total, all farm types"):
+            where_extra += " AND farm_type = ?"
+            params_ff.append(farm_type)
         rows = query_dicts(
             f"""
             SELECT year, geo_name AS Geography, sector AS Sector, farm_type AS Farm_Type,
                    revenue_class AS Revenue_Class, estimate_type AS Estimate_Type,
                    metric AS Income_Component, {vcol} AS Value, status AS StatCan_Status
             FROM farm_family_income
-            WHERE geo_code = ? AND revenue_class = 'All revenue classes' AND sector = 'Total, all sectors'
-              AND estimate_type = 'Average per farm family'
+            WHERE geo_code = ? AND sector = ? AND estimate_type = ?{where_extra}
             ORDER BY year DESC, farm_type_order, metric
             """,
-            [geo],
+            params_ff,
         )
-        source_note = f"Source: Statistics Canada Table 32-10-0213-01 (Total income of farm families) | Basis: {basis_lbl}"
+        source_note = (
+            f"Source: Statistics Canada Table 32-10-0213-01 (Total income of farm families | Sector: {eff_sector} | "
+            f"Estimate: {eff_est}) | Basis: {basis_lbl}"
+        )
     elif dataset == "ontario_counties":
         rows = query_dicts(
             f"""
@@ -130,7 +171,10 @@ def export_csv(
             writer.writerow([r[c] for c in cols])
 
     buf.seek(0)
-    filename = f"ofa_farm_income_{dataset}_{geo}_{year}_{basis}.csv"
+    safe_ds = _safe_filename_token(dataset, "export")
+    safe_geo = _safe_filename_token(geo.upper(), "CA")
+    safe_basis = _safe_filename_token(basis, "nominal")
+    filename = f"ofa_farm_income_{safe_ds}_{safe_geo}_{int(year)}_{safe_basis}.csv"
     return StreamingResponse(
         iter([buf.getvalue()]),
         media_type="text/csv",

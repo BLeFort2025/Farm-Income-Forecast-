@@ -28,6 +28,7 @@ export const BalanceSheetView: React.FC<BalanceSheetViewProps> = ({ geo, geoName
   const equityHistoryOption = useMemo(() => {
     if (!data?.history) return {};
     const h = data.history;
+    const isFfs = data.mode === 'sector_ffs';
     return {
       grid: { left: 14, right: 16, top: 34, bottom: 24, containLabel: true },
       tooltip: {
@@ -46,7 +47,7 @@ export const BalanceSheetView: React.FC<BalanceSheetViewProps> = ({ geo, geoName
       },
       series: [
         {
-          name: 'Farm Sector Equity',
+          name: isFfs ? 'Average Farm Net Worth' : 'Farm Sector Equity',
           type: 'line',
           smooth: 0.15,
           showSymbol: false,
@@ -56,7 +57,7 @@ export const BalanceSheetView: React.FC<BalanceSheetViewProps> = ({ geo, geoName
           data: h.map((x: any) => x.equity),
         },
         {
-          name: 'Farm Real Estate Assets',
+          name: isFfs ? 'Long-Term Assets (Land, Equip., Quota)' : 'Farm Real Estate Assets',
           type: 'line',
           smooth: 0.15,
           showSymbol: false,
@@ -82,7 +83,18 @@ export const BalanceSheetView: React.FC<BalanceSheetViewProps> = ({ geo, geoName
     const h = data.history;
     return {
       grid: { left: 14, right: 44, top: 34, bottom: 24, containLabel: true },
-      tooltip: { trigger: 'axis' },
+      tooltip: {
+        trigger: 'axis',
+        formatter: (items: any[]) => {
+          if (!items?.length) return '';
+          const yr = items[0].axisValue;
+          const lines = items.map((it) => {
+            const v = it.value !== null && it.value !== undefined ? `${Number(it.value).toFixed(2)}x` : '—';
+            return `${it.marker}${it.seriesName}: <strong>${v}</strong>`;
+          });
+          return `<strong>${yr}</strong><br/>${lines.join('<br/>')}`;
+        },
+      },
       legend: { top: 0, textStyle: { fontSize: 11, color: '#334B58' } },
       xAxis: { type: 'category', data: h.map((x: any) => String(x.year)), axisLabel: { color: '#5B6B76', fontSize: 11 } },
       yAxis: [
@@ -200,7 +212,9 @@ export const BalanceSheetView: React.FC<BalanceSheetViewProps> = ({ geo, geoName
           </p>
         </div>
         <a
-          href={exportCsvUrl('balance_sheet', geo, year, basis)}
+          href={exportCsvUrl('balance_sheet', geo, year, basis, {
+            farm_type: isSectorFfs ? sector.farm_type : undefined,
+          })}
           className="px-3 py-1.5 rounded-lg text-xs font-medium border border-[#E2DBD2] text-[#334B58] hover:border-[#334B58] bg-white inline-flex items-center gap-1 shrink-0"
         >
           <Download className="w-3.5 h-3.5" /> CSV
@@ -248,7 +262,10 @@ export const BalanceSheetView: React.FC<BalanceSheetViewProps> = ({ geo, geoName
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
         <div className="xl:col-span-6 bg-white rounded-xl border border-[#E2DBD2] p-5">
           <h3 className="font-display font-bold text-base text-[#1A242B]">
-            30-Year Equity, Real Estate & Debt Growth ({geoName})
+            {data.history?.length >= 2
+              ? `${data.history[0].year}–${data.history[data.history.length - 1].year} `
+              : ''}
+            {isSectorFfs ? 'Net Worth, Long-Term Assets & Debt' : 'Equity, Real Estate & Debt Growth'} ({geoName})
           </h3>
           <EChart option={equityHistoryOption} height={310} />
         </div>

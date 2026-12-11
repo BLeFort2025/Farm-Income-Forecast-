@@ -328,7 +328,7 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
       itemStyle: { color: swatchColor },
       z: 1,
       renderItem: (_params: any, api: any) => {
-        if (pts.length < 2) return null;
+        if (_params.dataIndex !== 0 || pts.length < 2) return null;
         const upper = pts.map((p) => api.coord([p[0], p[2]]));
         const lower = [...pts].reverse().map((p) => api.coord([p[0], p[1]]));
         return {
@@ -495,8 +495,9 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
     if (!data?.waterfall?.length) return {};
     // Keep start total, non-zero deltas, and end total
     const raw: any[] = data.waterfall;
+    const minStep = Math.min(100_000, Math.max(100, Math.abs(Number(raw[0]?.value || 0)) * 0.0005));
     const steps = raw.filter(
-      (s, i) => i === 0 || i === raw.length - 1 || Math.abs(Number(s.value || 0)) >= 100_000
+      (s, i) => i === 0 || i === raw.length - 1 || Math.abs(Number(s.value || 0)) >= minStep
     );
 
     const shortWfLabel = (lbl: string) =>
@@ -633,6 +634,17 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
         trigger: 'axis',
         backgroundColor: '#FFFFFF',
         borderColor: '#E2DBD2',
+        formatter: (items: any[]) => {
+          if (!items?.length) return '';
+          const yr = items[0].axisValue;
+          const lines = items.map((it) => {
+            const v = Number(it.value);
+            const isPct = String(it.seriesName).includes('Distress');
+            const fmt = Number.isFinite(v) ? (isPct ? `${v.toFixed(1)}%` : `${v.toFixed(2)}x`) : '—';
+            return `${it.marker}${it.seriesName}: <strong>${fmt}</strong>`;
+          });
+          return `<strong>${yr}</strong><br/>${lines.join('<br/>')}`;
+        },
       },
       legend: { bottom: 2, itemGap: 10, textStyle: { fontSize: 10, color: '#334B58' } },
       grid: { top: 26, left: 52, right: 54, bottom: 68 },
@@ -1225,7 +1237,7 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
                           .replace(' Futures', '')}
                       </div>
                       <div className="font-display font-extrabold text-[#1A242B] mt-0.5">
-                        ${f.price_usd < 10 ? f.price_usd.toFixed(2) : f.price_usd.toFixed(2)}{' '}
+                        ${Number(f.price_usd).toFixed(2)}{' '}
                         <span className="text-[10px] font-normal text-[#64748B]">{f.unit.replace('USD/', '/')}</span>
                       </div>
                       <div className={`text-[10px] font-semibold ${f.pct_change_1y >= 0 ? 'text-[#2D6A4F]' : 'text-[#D7182A]'}`}>
@@ -1276,13 +1288,14 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
                 ) : (
                   <button
                     type="button"
-                    onClick={() =>
+                    onClick={() => {
+                      setActivePresetId('custom');
                       setParams((p) => ({
                         ...p,
                         agristability_trigger_pct: 85,
                         app_interest_free_limit_cad: 350000,
-                      }))
-                    }
+                      }));
+                    }}
                     className="text-[10px] font-display font-bold px-2 py-0.5 rounded bg-[#D7182A]/10 text-[#D7182A] hover:bg-[#D7182A]/20"
                   >
                     Enable Both
@@ -1306,7 +1319,10 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
                     <button
                       key={opt.v}
                       type="button"
-                      onClick={() => setParams((p) => ({ ...p, agristability_trigger_pct: opt.v }))}
+                      onClick={() => {
+                        setActivePresetId('custom');
+                        setParams((p) => ({ ...p, agristability_trigger_pct: opt.v }));
+                      }}
                       className={`py-1.5 px-2 rounded-md border font-display font-bold transition-colors ${
                         params.agristability_trigger_pct === opt.v
                           ? opt.v === 85
@@ -1338,7 +1354,10 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
                     <button
                       key={opt.v}
                       type="button"
-                      onClick={() => setParams((p) => ({ ...p, app_interest_free_limit_cad: opt.v }))}
+                      onClick={() => {
+                        setActivePresetId('custom');
+                        setParams((p) => ({ ...p, app_interest_free_limit_cad: opt.v }));
+                      }}
                       className={`py-1.5 px-1.5 rounded-md border font-display font-bold transition-colors ${
                         params.app_interest_free_limit_cad === opt.v
                           ? opt.v >= 350000
@@ -1714,7 +1733,10 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
                               <button
                                 key={opt.v}
                                 type="button"
-                                onClick={() => setParams((p) => ({ ...p, agristability_comp_rate_pct: opt.v }))}
+                                onClick={() => {
+                                  setActivePresetId('custom');
+                                  setParams((p) => ({ ...p, agristability_comp_rate_pct: opt.v }));
+                                }}
                                 className={`py-1 px-1.5 rounded border font-display font-bold ${
                                   params.agristability_comp_rate_pct === opt.v
                                     ? 'bg-[#334B58] text-white border-[#334B58]'
@@ -1736,7 +1758,10 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
                               <button
                                 key={opt.v}
                                 type="button"
-                                onClick={() => setParams((p) => ({ ...p, agristability_cap_cad: opt.v }))}
+                                onClick={() => {
+                                  setActivePresetId('custom');
+                                  setParams((p) => ({ ...p, agristability_cap_cad: opt.v }));
+                                }}
                                 className={`py-1 px-1.5 rounded border font-display font-bold ${
                                   params.agristability_cap_cad === opt.v
                                     ? 'bg-[#334B58] text-white border-[#334B58]'
@@ -2089,8 +2114,13 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
                     </div>
 
                     <div className="bg-[#FAF8F5] rounded-lg px-3 py-2 border border-[#EDE6DE]">
-                      <div className="flex items-center justify-between">
-                        <span className="font-display font-bold text-[#334B58]">Provincial Net ({fc.focus_year} Accrual)</span>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-display font-bold text-[#334B58]">
+                          Provincial Net ({fc.focus_year} Accrual)
+                          {af.provincial_net_fiscal_accrual < -1000 && (
+                            <span className="ml-1 text-[9px] font-semibold text-[#5B6B76]">(Fed→Prov Shift)</span>
+                          )}
+                        </span>
                         <strong className="font-display text-[#1A242B]">
                           {formatCurrency(af.provincial_net_fiscal_accrual, { signed: true })}
                         </strong>
@@ -2219,7 +2249,7 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
                     : drillTab === 'provinces'
                     ? `Cumulative ${data?.horizon ?? params.horizon}-year Net Cash Income impact across all 10 provinces, summing identically to the national Canada trajectory.`
                     : drillTab === 'counties'
-                    ? 'Weighted dynamically by exact 2021 Census county operating ratios, Ontario ATDP expense structures, and OMAFA county commodity mixes.'
+                    ? `Scaled to Ontario's ${data?.focus_year ?? ''} forecast baseline with cash-lagged BRM & APP relief — all 48 counties sum identically to the provincial Ontario Net Cash Income impact.`
                     : 'Weighted dynamically by exact StatCan ATDP expense structures and commodity revenue exposures.'}
                 </p>
               </div>

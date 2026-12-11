@@ -11,3 +11,5 @@ services:
         value: "10000"
       - key: FARM_INCOME_DB_URL
         value: "https://github.com/BLeFort2025/Farm-Income-Forecast-/releases/download/v1.0.0-data/farm_income.duckdb.gz"
+      - key: ALLOW_WEB_SYNC
+        value: "false"

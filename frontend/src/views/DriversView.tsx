@@ -30,6 +30,13 @@ export const DriversView: React.FC<DriversViewProps> = ({ geo, geoName, year, ba
     setBucketFilter('All');
   }, [sector.id]);
 
+  // Prevent nonsensical backwards baseline comparisons (e.g., 2019 vs 2020)
+  useEffect(() => {
+    if ((compareTo === '2020' && year <= 2020) || (compareTo === '2019' && year <= 2019)) {
+      setCompareTo('prior');
+    }
+  }, [year, compareTo]);
+
   useEffect(() => {
     setLoading(true);
     if (!isSectorMode) {
@@ -217,8 +224,8 @@ export const DriversView: React.FC<DriversViewProps> = ({ geo, geoName, year, ba
             >
               <option value="prior">vs. Prior Year ({data.year - 1})</option>
               <option value="5yr_avg">vs. 5-Year Average</option>
-              <option value="2020">vs. 2020 Baseline</option>
-              <option value="2019">vs. 2019 Pre-Pandemic</option>
+              {data.year > 2020 && <option value="2020">vs. 2020 Baseline</option>}
+              {data.year > 2019 && <option value="2019">vs. 2019 Pre-Pandemic</option>}
             </select>
             <select
               value={topN}

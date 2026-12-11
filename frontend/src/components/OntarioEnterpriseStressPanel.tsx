@@ -273,14 +273,17 @@ export const OntarioEnterpriseStressPanel: React.FC<Props> = ({ macroShocks }) =
     setFuelPct(macroShocks.fuel_pct);
     setFeedPct(macroShocks.feed_pct);
     setLabourPct(macroShocks.labour_pct);
-    setSeedPct(macroShocks.seed_pesticides_pct);
-    setPestPct(macroShocks.seed_pesticides_pct);
+    setSeedPct(activeItem?.category.includes('Livestock') ? 0 : macroShocks.seed_pesticides_pct);
+    setPestPct(activeItem?.category.includes('Livestock') ? 0 : macroShocks.seed_pesticides_pct);
     setRepairsPct(macroShocks.repairs_custom_pct);
     setCustomWorkPct(activeItem?.has_custom_work ? macroShocks.repairs_custom_pct : 0);
     if (selectedKey.includes('swine')) {
       setPricePct(macroShocks.hogs_pct ?? 0);
     } else if (selectedKey.includes('dairy')) {
       setPricePct(macroShocks.dairy_pct ?? 0);
+    } else if (selectedKey.includes('sheep') || selectedKey.includes('ewe')) {
+      // Macro panel has no dedicated lamb/sheep price slider — keep at 0% rather than applying cattle price
+      setPricePct(0);
     } else if (activeItem?.category.includes('Livestock')) {
       setPricePct(macroShocks.cattle_pct);
     } else if (activeItem?.category.includes('Greenhouse') || activeItem?.category.includes('Fruit')) {
@@ -602,6 +605,7 @@ export const OntarioEnterpriseStressPanel: React.FC<Props> = ({ macroShocks }) =
                   <div className="inline-flex rounded-md border border-[#D8D0C5] overflow-hidden bg-white">
                     {[
                       { base: 100000, lbl: '$100k AMPA' },
+                      { base: 250000, lbl: '$250k Temp' },
                       { base: 0, lbl: '$0 (Full Line)' },
                     ].map((opt) => (
                       <button
@@ -730,6 +734,8 @@ export const OntarioEnterpriseStressPanel: React.FC<Props> = ({ macroShocks }) =
                     ? result.unit_name
                     : result.scale_units === 1
                     ? result.unit_name
+                    : result.unit_name.includes('(')
+                    ? result.unit_name.replace(/^(\S+)/, '$1s')
                     : `${result.unit_name}s`}
                   )
                 </div>
