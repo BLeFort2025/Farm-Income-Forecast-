@@ -63,6 +63,15 @@ interface ShockParamsState {
   enable_supply_managed_cop: boolean;
   enable_hotelling_response: boolean;
   enable_jorgenson_capex: boolean;
+  agristability_trigger_pct: number;
+  agristability_comp_rate_pct: number;
+  agristability_cap_cad: number;
+  agristability_fee_scales_with_trigger: boolean;
+  agristability_reenrollment_mode: 'static' | 'short_run' | 'structural_upper';
+  app_baseline_regime: 'ampa_statutory_100k' | 'temp_250k_2026';
+  app_interest_free_limit_cad: number;
+  app_canola_500k_carveout: boolean;
+  policy_start_offset: 0 | 1;
 }
 
 const DEFAULT_SHOCKS: ShockParamsState = {
@@ -94,6 +103,15 @@ const DEFAULT_SHOCKS: ShockParamsState = {
   enable_supply_managed_cop: true,
   enable_hotelling_response: true,
   enable_jorgenson_capex: true,
+  agristability_trigger_pct: 70,
+  agristability_comp_rate_pct: 80,
+  agristability_cap_cad: 3000000,
+  agristability_fee_scales_with_trigger: true,
+  agristability_reenrollment_mode: 'short_run',
+  app_baseline_regime: 'ampa_statutory_100k',
+  app_interest_free_limit_cad: 100000,
+  app_canola_500k_carveout: false,
+  policy_start_offset: 1,
 };
 
 const MEASURE_LABELS: Record<MeasureKey, string> = {
@@ -112,6 +130,7 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
   const [drillTab, setDrillTab] = useState<DrillTab>('farm_types');
   const [showMarkets, setShowMarkets] = useState<boolean>(true);
   const [showValidation, setShowValidation] = useState<boolean>(false);
+  const [activePolicyExplainer, setActivePolicyExplainer] = useState<'none' | 'agristability_85' | 'app_350k'>('none');
 
   const [presets, setPresets] = useState<{ prospective: any[]; historical_counterfactuals: any[] }>({
     prospective: [],
@@ -171,10 +190,36 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
 
   const applyPreset = (preset: any) => {
     setActivePresetId(preset.id);
+    // Bug #4 Fix: Preserve active BRM Policy Reform toggles when switching shock presets so users
+    // can test AgriStability 85% and APP $350k live across every market-shock scenario in 1 click!
     setParams((prev) => ({
       ...DEFAULT_SHOCKS,
       horizon: prev.horizon,
+      agristability_trigger_pct: prev.agristability_trigger_pct,
+      agristability_comp_rate_pct: prev.agristability_comp_rate_pct,
+      agristability_cap_cad: prev.agristability_cap_cad,
+      agristability_fee_scales_with_trigger: prev.agristability_fee_scales_with_trigger,
+      agristability_reenrollment_mode: prev.agristability_reenrollment_mode,
+      app_baseline_regime: prev.app_baseline_regime,
+      app_interest_free_limit_cad: prev.app_interest_free_limit_cad,
+      app_canola_500k_carveout: prev.app_canola_500k_carveout,
+      policy_start_offset: prev.policy_start_offset,
       ...(preset.params || {}),
+    }));
+  };
+
+  const resetPolicyOnly = () => {
+    setParams((prev) => ({
+      ...prev,
+      agristability_trigger_pct: 70,
+      agristability_comp_rate_pct: 80,
+      agristability_cap_cad: 3000000,
+      agristability_fee_scales_with_trigger: true,
+      agristability_reenrollment_mode: 'short_run',
+      app_baseline_regime: 'ampa_statutory_100k',
+      app_interest_free_limit_cad: 100000,
+      app_canola_500k_carveout: false,
+      policy_start_offset: 1,
     }));
   };
 
@@ -182,6 +227,14 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
     setActivePresetId('baseline_reset');
     setParams((prev) => ({ ...DEFAULT_SHOCKS, horizon: prev.horizon }));
   };
+
+  const isPolicyActiveUi =
+    params.agristability_trigger_pct !== 70 ||
+    params.agristability_comp_rate_pct !== 80 ||
+    params.agristability_cap_cad > 3000000 ||
+    (params.app_baseline_regime === 'ampa_statutory_100k'
+      ? params.app_interest_free_limit_cad !== 100000 || params.app_canola_500k_carveout
+      : params.app_interest_free_limit_cad !== 250000 || !params.app_canola_500k_carveout);
 
   const handleDownloadCsv = async () => {
     try {
@@ -287,18 +340,42 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
       data: pts,
     });
 
+    const isPurePolicy = Boolean(data.is_policy_reform_active && data.is_zero_market_shock);
+    const activeLineColor = isPurePolicy ? '#2D6A4F' : OFA_COLORS.crimson;
+    const activeLineName = isPurePolicy
+      ? 'Policy Reform Trajectory'
+      : data.is_policy_reform_active
+      ? 'Shock + BRM Reform'
+      : 'Shocked Trajectory';
+
     const series: any[] = [
       buildBandSeries(
         'P10–P90 Band',
         p1090Pts,
-        isZero ? 'rgba(51, 75, 88, 0.11)' : 'rgba(215, 24, 42, 0.10)',
-        isZero ? 'rgba(51, 75, 88, 0.28)' : 'rgba(215, 24, 42, 0.28)'
+        isZero
+          ? 'rgba(51, 75, 88, 0.11)'
+          : isPurePolicy
+          ? 'rgba(45, 106, 79, 0.10)'
+          : 'rgba(215, 24, 42, 0.10)',
+        isZero
+          ? 'rgba(51, 75, 88, 0.28)'
+          : isPurePolicy
+          ? 'rgba(45, 106, 79, 0.30)'
+          : 'rgba(215, 24, 42, 0.28)'
       ),
       buildBandSeries(
         'P25–P75 Core',
         p2575Pts,
-        isZero ? 'rgba(51, 75, 88, 0.18)' : 'rgba(215, 24, 42, 0.17)',
-        isZero ? 'rgba(51, 75, 88, 0.52)' : 'rgba(215, 24, 42, 0.50)'
+        isZero
+          ? 'rgba(51, 75, 88, 0.18)'
+          : isPurePolicy
+          ? 'rgba(45, 106, 79, 0.18)'
+          : 'rgba(215, 24, 42, 0.17)',
+        isZero
+          ? 'rgba(51, 75, 88, 0.52)'
+          : isPurePolicy
+          ? 'rgba(45, 106, 79, 0.52)'
+          : 'rgba(215, 24, 42, 0.50)'
       ),
       {
         name: 'StatCan Actual',
@@ -324,13 +401,13 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
 
     if (!isZero) {
       series.push({
-        name: 'Shocked Trajectory',
+        name: activeLineName,
         type: 'line',
         data: shockVals,
         symbol: 'circle',
         symbolSize: 7,
-        lineStyle: { color: OFA_COLORS.crimson, width: 3.2 },
-        itemStyle: { color: OFA_COLORS.crimson },
+        lineStyle: { color: activeLineColor, width: 3.2 },
+        itemStyle: { color: activeLineColor },
         z: 6,
       });
     }
@@ -424,6 +501,8 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
 
     const shortWfLabel = (lbl: string) =>
       lbl
+        .replace('Baseline NCI ', 'Base ')
+        .replace('Shocked NCI ', 'End ')
         .replace('Commodity Price / Yield', 'Price / Yield')
         .replace('Export Tariffs (US / China)', 'Export Tariffs')
         .replace('FX Receipts (Structural ERPT)', 'FX Receipts')
@@ -432,7 +511,9 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
         .replace('Canada Counter-Tariffs', 'Counter-Tariffs')
         .replace('FX Imported Inputs', 'FX Inputs')
         .replace('Interest Rate Repricing', 'Interest')
-        .replace('BRM Stabilizers (Lagged)', 'BRM Lagged');
+        .replace('APP Interest-Free Relief', 'APP Relief')
+        .replace('BRM Stabilizers (Lagged)', 'BRM Lagged')
+        .replace('AgriStability Participation Fees', 'AgStab Fees');
 
     const labels = steps.map((s) => shortWfLabel(s.label));
     const bases: number[] = [];
@@ -491,7 +572,7 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
           return `<strong>${steps[bar.dataIndex]?.label || bar.name}</strong><br/>${formatCurrency(d, { signed: !isTot })}`;
         },
       },
-      grid: { top: 34, left: 68, right: 20, bottom: 64 },
+      grid: { top: 34, left: 74, right: 20, bottom: 66, containLabel: true },
       xAxis: {
         type: 'category',
         data: labels,
@@ -802,7 +883,15 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
             )}<br/>Est. Net Cash Impact: <strong>${formatCurrency(row.nci_delta, { signed: true })}</strong> (${formatPctSafe(
               row.nci_delta_pct_of_fcr,
               true
-            )} of FCR)${unpooled}`;
+            )} of FCR)${
+              Math.abs(Number(row.brm_offset || 0)) >= 10_000
+                ? `<br/>BRM Offset: ${formatCurrency(row.brm_offset, { signed: true })}`
+                : ''
+            }${
+              Math.abs(Number(row.app_savings || 0)) >= 10_000
+                ? `<br/>APP Interest Relief: ${formatCurrency(row.app_savings, { signed: true })}`
+                : ''
+            }${unpooled}`;
           },
         },
         grid: { top: 12, left: 16, right: 72, bottom: 28, containLabel: true },
@@ -866,7 +955,11 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
           )}<br/>Shocked NOI Δ: <strong>${formatCurrency(row.noi_delta, { signed: true })}</strong> (${formatPctSafe(
             row.noi_delta_pct,
             true
-          )})<br/>BRM Offset: ${formatCurrency(row.brm_offset, { signed: true })}`;
+          )})<br/>BRM Offset: ${formatCurrency(row.brm_offset, { signed: true })}${
+            Math.abs(Number(row.app_savings || 0)) >= 10_000
+              ? `<br/>APP Interest Relief: ${formatCurrency(row.app_savings, { signed: true })}`
+              : ''
+          }`;
         },
       },
       grid: { top: 12, left: 16, right: 72, bottom: 28, containLabel: true },
@@ -938,10 +1031,18 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
               ? `${geoName} Farm Income Baseline: ${formatCurrency(kpis?.nowcast_2026_nci, { prose: true })} ${
                   params.anchor_mode === 'historical_2025_counterfactual' ? 'Net Cash Income in 2025' : 'Projected Net Cash Income in 2026'
                 }`
-              : `${geoName} Shock Simulation (${data?.focus_year}): ${formatCurrency(kpis?.focus_year_nci_delta, {
+              : data?.is_policy_reform_active && data?.is_zero_market_shock
+              ? `${geoName} BRM Policy Reform (${params.horizon}-Yr Cumulative): ${formatCurrency(kpis?.cum_nci_delta, {
                   signed: true,
                   prose: true,
-                })} Net Cash Income Impact`}
+                })} Net Cash Income Impact`
+              : `${geoName} ${data?.is_policy_reform_active ? 'Shock + BRM Reform' : 'Shock Simulation'} (${data?.focus_year}): ${formatCurrency(
+                  kpis?.focus_year_nci_delta,
+                  {
+                    signed: true,
+                    prose: true,
+                  }
+                )} Net Cash Income Impact`}
           </h1>
           <p className="text-xs text-[#5B6B76]">
             Powered by Provincial-Summed Disciplined Bottom-Up OpEx (
@@ -1155,6 +1256,115 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
           </div>
 
           <div className="p-4 space-y-4">
+            {/* Persistent Quick BRM Policy Reform Controls (Layered Live Over Any Shock Preset!) */}
+            <div className="rounded-lg border border-[#334B58]/25 bg-[#FAF8F5] p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <ShieldCheck className="w-4 h-4 text-[#D7182A]" />
+                  <span className="text-[11px] font-display font-bold uppercase tracking-wider text-[#1A242B]">
+                    BRM Policy Reforms (2027+)
+                  </span>
+                </div>
+                {isPolicyActiveUi ? (
+                  <button
+                    type="button"
+                    onClick={resetPolicyOnly}
+                    className="text-[10px] font-display font-bold text-[#D7182A] hover:underline"
+                  >
+                    Reset Policy
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setParams((p) => ({
+                        ...p,
+                        agristability_trigger_pct: 85,
+                        app_interest_free_limit_cad: 350000,
+                      }))
+                    }
+                    className="text-[10px] font-display font-bold px-2 py-0.5 rounded bg-[#D7182A]/10 text-[#D7182A] hover:bg-[#D7182A]/20"
+                  >
+                    Enable Both
+                  </button>
+                )}
+              </div>
+
+              {/* Quick Toggle 1: AgriStability Trigger 70% vs 85% */}
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="font-display font-bold text-[#334B58]">AgriStability Trigger</span>
+                  <span className="text-[10px] text-[#5B6B76]">
+                    {params.agristability_fee_scales_with_trigger ? 'Fees scale +21.4%' : 'Fee freeze'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-1 text-[11px]">
+                  {[
+                    { v: 70, lbl: '70% Current' },
+                    { v: 85, lbl: '85% Restored' },
+                  ].map((opt) => (
+                    <button
+                      key={opt.v}
+                      type="button"
+                      onClick={() => setParams((p) => ({ ...p, agristability_trigger_pct: opt.v }))}
+                      className={`py-1.5 px-2 rounded-md border font-display font-bold transition-colors ${
+                        params.agristability_trigger_pct === opt.v
+                          ? opt.v === 85
+                            ? 'bg-[#D7182A] text-white border-[#D7182A]'
+                            : 'bg-[#334B58] text-white border-[#334B58]'
+                          : 'bg-white text-[#334B58] border-[#D8D0C5] hover:bg-[#EDE6DE]/60'
+                      }`}
+                    >
+                      {opt.lbl}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Quick Toggle 2: APP Interest-Free Limit */}
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="font-display font-bold text-[#334B58]">APP Interest-Free Limit</span>
+                  <span className="text-[10px] text-[#5B6B76]">
+                    vs. {params.app_baseline_regime === 'temp_250k_2026' ? '2026 $250k/$500k' : 'AMPA $100k'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-1 text-[11px]">
+                  {[
+                    { v: 100000, lbl: '$100k' },
+                    { v: 250000, lbl: '$250k' },
+                    { v: 350000, lbl: '$350k' },
+                  ].map((opt) => (
+                    <button
+                      key={opt.v}
+                      type="button"
+                      onClick={() => setParams((p) => ({ ...p, app_interest_free_limit_cad: opt.v }))}
+                      className={`py-1.5 px-1.5 rounded-md border font-display font-bold transition-colors ${
+                        params.app_interest_free_limit_cad === opt.v
+                          ? opt.v >= 350000
+                            ? 'bg-[#D7182A] text-white border-[#D7182A]'
+                            : 'bg-[#334B58] text-white border-[#334B58]'
+                          : 'bg-white text-[#334B58] border-[#D8D0C5] hover:bg-[#EDE6DE]/60'
+                      }`}
+                    >
+                      {opt.lbl}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between pt-1 border-t border-[#EDE6DE] text-[10px] text-[#5B6B76]">
+                <span>Stays active when switching shock presets</span>
+                <button
+                  type="button"
+                  onClick={() => setSliderGroup('toggles')}
+                  className="font-display font-bold text-[#334B58] hover:text-[#D7182A]"
+                >
+                  Tune rules →
+                </button>
+              </div>
+            </div>
+
             {/* Temporal-Safe Scenario Presets */}
             <div className="space-y-2">
               <div className="text-[11px] font-display font-bold uppercase tracking-wider text-[#5B6B76]">
@@ -1487,12 +1697,175 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
                 )}
 
                 {sliderGroup === 'toggles' && (
-                  <div className="space-y-2.5 text-xs">
+                  <div className="space-y-3 text-xs">
+                    {/* Detailed AgriStability Reform Parameters */}
+                    <div className="bg-[#FAF8F5] border border-[#EDE6DE] rounded-lg p-3 space-y-2.5">
+                      <div className="text-[11px] font-display font-bold uppercase tracking-wider text-[#334B58]">
+                        AgriStability Statutory Design
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div>
+                          <div className="text-[10px] font-display font-bold text-[#5B6B76] mb-1">Comp. Rate (WTO 70% Cap)</div>
+                          <div className="grid grid-cols-2 gap-1 text-[11px]">
+                            {[
+                              { v: 80, lbl: '80% SCAP' },
+                              { v: 90, lbl: '90% Temp' },
+                            ].map((opt) => (
+                              <button
+                                key={opt.v}
+                                type="button"
+                                onClick={() => setParams((p) => ({ ...p, agristability_comp_rate_pct: opt.v }))}
+                                className={`py-1 px-1.5 rounded border font-display font-bold ${
+                                  params.agristability_comp_rate_pct === opt.v
+                                    ? 'bg-[#334B58] text-white border-[#334B58]'
+                                    : 'bg-white text-[#334B58] border-[#D8D0C5]'
+                                }`}
+                              >
+                                {opt.lbl}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] font-display font-bold text-[#5B6B76] mb-1">Per-Farm Cap</div>
+                          <div className="grid grid-cols-2 gap-1 text-[11px]">
+                            {[
+                              { v: 3000000, lbl: '$3M' },
+                              { v: 6000000, lbl: '$6M' },
+                            ].map((opt) => (
+                              <button
+                                key={opt.v}
+                                type="button"
+                                onClick={() => setParams((p) => ({ ...p, agristability_cap_cad: opt.v }))}
+                                className={`py-1 px-1.5 rounded border font-display font-bold ${
+                                  params.agristability_cap_cad === opt.v
+                                    ? 'bg-[#334B58] text-white border-[#334B58]'
+                                    : 'bg-white text-[#334B58] border-[#D8D0C5]'
+                                }`}
+                              >
+                                {opt.lbl}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div>
+                        <div className="text-[10px] font-display font-bold text-[#5B6B76] mb-1">
+                          Participation Fee Rule (0.45% × Coverage% × CRM)
+                        </div>
+                        <div className="grid grid-cols-2 gap-1 text-[11px]">
+                          <button
+                            type="button"
+                            onClick={() => setParams((p) => ({ ...p, agristability_fee_scales_with_trigger: true }))}
+                            className={`py-1 px-2 rounded border font-display font-bold ${
+                              params.agristability_fee_scales_with_trigger
+                                ? 'bg-[#334B58] text-white border-[#334B58]'
+                                : 'bg-white text-[#334B58] border-[#D8D0C5]'
+                            }`}
+                          >
+                            Statutory Scale (+21.4%)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setParams((p) => ({ ...p, agristability_fee_scales_with_trigger: false }))}
+                            className={`py-1 px-2 rounded border font-display font-bold ${
+                              !params.agristability_fee_scales_with_trigger
+                                ? 'bg-[#ECA842] text-[#1A242B] border-[#ECA842]'
+                                : 'bg-white text-[#334B58] border-[#D8D0C5]'
+                            }`}
+                          >
+                            Gov. Fee Freeze
+                          </button>
+                        </div>
+                      </div>
+
+                      <div>
+                        <div className="text-[10px] font-display font-bold text-[#5B6B76] mb-1">
+                          Dynamic Re-Enrollment Sensitivity Bound
+                        </div>
+                        <div className="grid grid-cols-3 gap-1 text-[10px]">
+                          {[
+                            { v: 'static' as const, lbl: 'Static (0%)' },
+                            { v: 'short_run' as const, lbl: 'Short-Run (+6%)' },
+                            { v: 'structural_upper' as const, lbl: 'Upper (+15%)' },
+                          ].map((opt) => (
+                            <button
+                              key={opt.v}
+                              type="button"
+                              onClick={() => setParams((p) => ({ ...p, agristability_reenrollment_mode: opt.v }))}
+                              className={`py-1 px-1 rounded border font-display font-bold ${
+                                params.agristability_reenrollment_mode === opt.v
+                                  ? 'bg-[#334B58] text-white border-[#334B58]'
+                                  : 'bg-white text-[#334B58] border-[#D8D0C5]'
+                              }`}
+                            >
+                              {opt.lbl}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Detailed APP Counterfactual & Options */}
+                    <div className="bg-[#FAF8F5] border border-[#EDE6DE] rounded-lg p-3 space-y-2.5">
+                      <div className="text-[11px] font-display font-bold uppercase tracking-wider text-[#334B58]">
+                        APP Counterfactual &amp; Carve-Out
+                      </div>
+                      <div>
+                        <div className="text-[10px] font-display font-bold text-[#5B6B76] mb-1">
+                          2027+ Counterfactual Baseline
+                        </div>
+                        <div className="grid grid-cols-2 gap-1 text-[10px]">
+                          <button
+                            type="button"
+                            onClick={() => setParams((p) => ({ ...p, app_baseline_regime: 'ampa_statutory_100k' }))}
+                            className={`py-1.5 px-1.5 rounded border font-display font-bold ${
+                              params.app_baseline_regime === 'ampa_statutory_100k'
+                                ? 'bg-[#334B58] text-white border-[#334B58]'
+                                : 'bg-white text-[#334B58] border-[#D8D0C5]'
+                            }`}
+                          >
+                            2027+ AMPA $100k
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setParams((p) => ({
+                                ...p,
+                                app_baseline_regime: 'temp_250k_2026',
+                                app_interest_free_limit_cad:
+                                  p.app_interest_free_limit_cad === 100000 ? 350000 : p.app_interest_free_limit_cad,
+                              }))
+                            }
+                            className={`py-1.5 px-1.5 rounded border font-display font-bold ${
+                              params.app_baseline_regime === 'temp_250k_2026'
+                                ? 'bg-[#334B58] text-white border-[#334B58]'
+                                : 'bg-white text-[#334B58] border-[#D8D0C5]'
+                            }`}
+                          >
+                            2026 Temp ($250k/$500k)
+                          </button>
+                        </div>
+                      </div>
+                      <label className="flex items-start gap-2 cursor-pointer text-[11px]">
+                        <input
+                          type="checkbox"
+                          checked={params.app_canola_500k_carveout}
+                          onChange={(e) => setParams((p) => ({ ...p, app_canola_500k_carveout: e.target.checked }))}
+                          className="accent-[#D7182A] mt-0.5"
+                        />
+                        <span className="text-[#334B58]">
+                          <strong>Retain $500k Canola Carve-Out</strong> (SOR/2025-188; Prairie canola headroom)
+                        </span>
+                      </label>
+                    </div>
+
                     {[
                       {
                         k: 'enable_brm_stabilizers' as const,
-                        title: 'Statutory BRM Stabilizers (AgriStability + ON RMP)',
-                        desc: '80% Sustainable CAP margin coverage with 12-month tax-filing cash lag into Year t+1 + Ontario $250M RMP cap.',
+                        title: 'Statutory BRM Stabilizers (AgriStability + ON RMP / QC ASRA)',
+                        desc: '5-yr Olympic Production Margins (ex-Cannabis), exact CRA RC4060 allowability, empirical cash lag, and ON/QC coordination.',
                       },
                       {
                         k: 'enable_supply_managed_cop' as const,
@@ -1535,6 +1908,228 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
 
         {/* RIGHT STAGE: Core Forecast Visual Suite */}
         <div className="xl:col-span-8 space-y-5">
+          {/* Policy x Market-Shock 4-Way Interaction & Federal/Provincial Fiscal Cost Card */}
+          {data?.policy_interaction_summary && data?.fiscal_cost_summary && (() => {
+            const pi = data.policy_interaction_summary;
+            const fc = data.fiscal_cost_summary;
+            const cum = pi.cumulative_cash;
+            const foc = pi.focus_year_cash;
+            const af = fc.annual_focus;
+            const hasShock = Boolean(pi.has_market_shock);
+            const activeTags: string[] = [];
+            if (pi.active_reforms.agristability_trigger_pct > 70) {
+              activeTags.push(`AgriStability ${pi.active_reforms.agristability_trigger_pct}%`);
+            }
+            if (pi.active_reforms.agristability_comp_rate_pct > 80) {
+              activeTags.push(`${pi.active_reforms.agristability_comp_rate_pct}% Comp`);
+            }
+            if (pi.active_reforms.agristability_cap_cad > 3000000) {
+              activeTags.push('$6M Cap');
+            }
+            if (
+              (pi.active_reforms.app_baseline_regime === 'ampa_statutory_100k' &&
+                pi.active_reforms.app_interest_free_limit_cad > 100000) ||
+              (pi.active_reforms.app_baseline_regime === 'temp_250k_2026' &&
+                (pi.active_reforms.app_interest_free_limit_cad !== 250000 || !pi.active_reforms.app_canola_500k_carveout))
+            ) {
+              activeTags.push(`APP $${Math.round(pi.active_reforms.app_interest_free_limit_cad / 1000)}k`);
+            }
+            return (
+              <div className="bg-white rounded-xl border border-[#334B58]/30 shadow-[0_1px_4px_rgba(26,36,43,0.05)] overflow-hidden">
+                <div className="px-5 py-3.5 bg-[#334B58] text-white flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-[10px] font-display font-bold uppercase tracking-wider text-[#ECA842]">
+                        Policy × Shock Interaction &amp; Fiscal Impact ({geoName})
+                      </span>
+                      {activeTags.map((tg) => (
+                        <span
+                          key={tg}
+                          className="px-2 py-0.5 rounded-full bg-white/15 text-white text-[10px] font-display font-bold"
+                        >
+                          {tg}
+                        </span>
+                      ))}
+                    </div>
+                    <h2 className="font-display font-bold text-sm sm:text-base mt-0.5">
+                      {hasShock
+                        ? `Active BRM Reforms Deliver ${formatCurrency(cum.net_policy_shield, {
+                            signed: true,
+                            prose: true,
+                          })} Net Shield Over ${pi.horizon} Years${
+                            cum.shock_mitigation_pct > 0 ? ` (${cum.shock_mitigation_pct}% of Market Shock)` : ''
+                          }`
+                        : `Active BRM Reforms Add ${formatCurrency(cum.pure_policy_reform_delta, {
+                            signed: true,
+                            prose: true,
+                          })} Cumulative Cash Income Over ${pi.horizon} Years`}
+                    </h2>
+                  </div>
+                  <div className="flex items-center gap-1.5 text-[10px] shrink-0">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setActivePolicyExplainer((v) => (v === 'agristability_85' ? 'none' : 'agristability_85'))
+                      }
+                      className={`px-2 py-1 rounded font-display font-bold border transition-colors ${
+                        activePolicyExplainer === 'agristability_85'
+                          ? 'bg-[#ECA842] text-[#1A242B] border-[#ECA842]'
+                          : 'bg-white/10 text-white border-white/20 hover:bg-white/20'
+                      }`}
+                    >
+                      85% Rules
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActivePolicyExplainer((v) => (v === 'app_350k' ? 'none' : 'app_350k'))}
+                      className={`px-2 py-1 rounded font-display font-bold border transition-colors ${
+                        activePolicyExplainer === 'app_350k'
+                          ? 'bg-[#ECA842] text-[#1A242B] border-[#ECA842]'
+                          : 'bg-white/10 text-white border-white/20 hover:bg-white/20'
+                      }`}
+                    >
+                      APP Rules
+                    </button>
+                  </div>
+                </div>
+
+                <div className="p-4 space-y-3.5">
+                  {activePolicyExplainer !== 'none' && (
+                    <MetricExplainer definition={INCOME_AND_CORE_MEASURES[activePolicyExplainer]} compact />
+                  )}
+
+                  {/* 4-Way Net-Score Bridge (5-Year / 10-Year Cumulative Cash NCI) */}
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 tabular-nums">
+                    <div className="rounded-lg border border-[#EDE6DE] bg-[#FAF8F5] p-3">
+                      <div className="text-[10px] font-display font-bold uppercase text-[#5B6B76]">
+                        1. Status Quo + Shock ({pi.horizon}Y)
+                      </div>
+                      <div
+                        className={`text-base font-display font-extrabold mt-0.5 ${
+                          cum.status_quo_shock_delta < 0 ? 'text-[#D7182A]' : 'text-[#334B58]'
+                        }`}
+                      >
+                        {formatCurrency(cum.status_quo_shock_delta, { signed: true })}
+                      </div>
+                      <div className="text-[10px] text-[#64748B] mt-0.5">
+                        {hasShock ? 'Market shock under 70% / base APP' : 'Zero market shock active'}
+                      </div>
+                    </div>
+
+                    <div className="rounded-lg border border-[#EDE6DE] bg-[#FAF8F5] p-3">
+                      <div className="text-[10px] font-display font-bold uppercase text-[#5B6B76]">
+                        2. Pure Policy Reform ({pi.horizon}Y)
+                      </div>
+                      <div className="text-base font-display font-extrabold text-[#2D6A4F] mt-0.5">
+                        {formatCurrency(cum.pure_policy_reform_delta, { signed: true })}
+                      </div>
+                      <div className="text-[10px] text-[#64748B] mt-0.5">
+                        Baseline value net of fees &amp; cash lag
+                      </div>
+                    </div>
+
+                    <div className="rounded-lg border border-[#EDE6DE] bg-[#FAF8F5] p-3">
+                      <div className="text-[10px] font-display font-bold uppercase text-[#5B6B76]">
+                        3. Reform + Shock ({pi.horizon}Y)
+                      </div>
+                      <div
+                        className={`text-base font-display font-extrabold mt-0.5 ${
+                          cum.combined_delta < 0 ? 'text-[#D7182A]' : 'text-[#2D6A4F]'
+                        }`}
+                      >
+                        {formatCurrency(cum.combined_delta, { signed: true })}
+                      </div>
+                      <div className="text-[10px] text-[#64748B] mt-0.5">
+                        Distress Δ vs SQ: {foc.distress_reduction_pp > 0 ? '+' : ''}
+                        {foc.distress_reduction_pp} pp
+                      </div>
+                    </div>
+
+                    <div className="rounded-lg border border-[#2D6A4F]/30 bg-[#2D6A4F]/5 p-3">
+                      <div className="text-[10px] font-display font-bold uppercase text-[#2D6A4F]">
+                        4. Net Policy Shield ({pi.horizon}Y)
+                      </div>
+                      <div className="text-base font-display font-extrabold text-[#1A242B] mt-0.5">
+                        {formatCurrency(cum.net_policy_shield, { signed: true })}
+                      </div>
+                      <div className="text-[10px] text-[#334B58] mt-0.5 leading-snug">
+                        {hasShock ? (
+                          <>
+                            Shock Synergy:{' '}
+                            <strong className={cum.interaction_synergy >= 0 ? 'text-[#2D6A4F]' : 'text-[#D7182A]'}>
+                              {formatCurrency(cum.interaction_synergy, { signed: true })}
+                            </strong>
+                          </>
+                        ) : (
+                          <>
+                            P10 Tail Lift ({foc.mc_p10_year || pi.focus_year}):{' '}
+                            <strong className="text-[#2D6A4F]">
+                              {formatCurrency(foc.mc_p10_nci_lift, { signed: true })}
+                            </strong>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Federal vs Provincial Fiscal Cost & Producer Net Benefit Strip (Annual Focus-Year Accrual) */}
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 pt-2 border-t border-[#EDE6DE] text-[11px] tabular-nums">
+                    <div className="bg-[#FAF8F5] rounded-lg px-3 py-2 border border-[#EDE6DE]">
+                      <div className="flex items-center justify-between">
+                        <span className="font-display font-bold text-[#334B58]">Federal Cost ({fc.focus_year} Accrual)</span>
+                        <strong className="font-display text-[#1A242B]">
+                          {formatCurrency(af.total_federal_fiscal_cost, { signed: true })}
+                        </strong>
+                      </div>
+                      <div className="text-[10px] text-[#5B6B76] mt-0.5">
+                        60% AgStab: {formatCurrency(af.federal_agristability_accrual, { signed: true })} · APP:{' '}
+                        {formatCurrency(af.federal_app_total_cost, { signed: true })} (incl.{' '}
+                        {formatCurrency(af.federal_app_default_cost)} 0.48% default)
+                      </div>
+                    </div>
+
+                    <div className="bg-[#FAF8F5] rounded-lg px-3 py-2 border border-[#EDE6DE]">
+                      <div className="flex items-center justify-between">
+                        <span className="font-display font-bold text-[#334B58]">Provincial Net ({fc.focus_year} Accrual)</span>
+                        <strong className="font-display text-[#1A242B]">
+                          {formatCurrency(af.provincial_net_fiscal_accrual, { signed: true })}
+                        </strong>
+                      </div>
+                      <div className="text-[10px] text-[#5B6B76] mt-0.5">
+                        40% AgStab: {formatCurrency(af.provincial_agristability_gross_accrual, { signed: true })}
+                        {Math.abs(af.ontario_rmp_sdrm_shock_accrual || 0) >= 100_000
+                          ? ` · ON RMP/SDRM: ${formatCurrency(af.ontario_rmp_sdrm_shock_accrual, { signed: true })}`
+                          : ''}
+                        {Math.abs(af.ontario_rmp_offset_accrual) >= 100_000
+                          ? ` · ON RMP Off: −${formatCurrency(af.ontario_rmp_offset_accrual)}`
+                          : ''}
+                        {Math.abs(af.quebec_aqp_displacement_accrual) >= 100_000
+                          ? ` · QC AQP Displ: −${formatCurrency(af.quebec_aqp_displacement_accrual)}`
+                          : ''}
+                        {Math.abs(af.quebec_asra_offset_accrual || 0) >= 100_000
+                          ? ` · QC ASRA Off: −${formatCurrency(af.quebec_asra_offset_accrual)}`
+                          : ''}
+                      </div>
+                    </div>
+
+                    <div className="bg-[#FAF8F5] rounded-lg px-3 py-2 border border-[#EDE6DE]">
+                      <div className="flex items-center justify-between">
+                        <span className="font-display font-bold text-[#334B58]">Producer Net Benefit ({fc.focus_year})</span>
+                        <strong className="font-display text-[#2D6A4F]">
+                          {formatCurrency(af.producer_total_net_accrual, { signed: true })}
+                        </strong>
+                      </div>
+                      <div className="text-[10px] text-[#5B6B76] mt-0.5">
+                        Accrual (Yr-1 Cash: {formatCurrency(af.producer_total_net_cash, { signed: true })} due to ~12-mo
+                        lag) · Fees: −{formatCurrency(af.agristability_fee_delta)}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
           {/* Chart 1: Fan & Trajectory Chart */}
           <div className="bg-white rounded-xl border border-[#E2DBD2] p-5 shadow-[0_1px_4px_rgba(26,36,43,0.04)]">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3">
@@ -1679,6 +2274,8 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
           hogs_pct: params.hogs_pct,
           dairy_pct: params.dairy_pct,
           horticulture_greenhouse_pct: params.horticulture_greenhouse_pct,
+          app_interest_free_limit_cad: params.app_interest_free_limit_cad,
+          app_baseline_regime: params.app_baseline_regime,
         }}
       />
 

@@ -31,6 +31,7 @@ from pydantic import BaseModel, Field
 
 from backend.db import query_dicts
 from backend.forecast_engine.parameters import (
+    APP_CALIBRATION,
     EMPIRICAL_RATE_PASSTHROUGH_RAMP,
     OMAFA_ASABE_CUSTOM_WORK_SHARES,
     OMAFA_CORN_DRYING_MODES,
@@ -80,6 +81,22 @@ class EnterpriseStressRequest(BaseModel):
         ge=0.0,
         le=5000.0,
         description="Optional custom cash land rent override ($/unit)",
+    )
+    enable_app_interest_free: bool = Field(
+        False,
+        description="Opt-in Ontario ACC Advance Payments Program (APP) interest-free offset (strictly disabled on supply-managed Dairy)",
+    )
+    app_limit_cad: float = Field(
+        350_000.0,
+        ge=100_000.0,
+        le=500_000.0,
+        description="Target APP interest-free limit ($100k, $250k, or $350k permanent) capped at AMPA s. 19(2) 48.5% of gross revenue",
+    )
+    app_baseline_limit_cad: float = Field(
+        100_000.0,
+        ge=0.0,
+        le=250_000.0,
+        description="Counterfactual APP interest-free baseline ($0 = full APP vs commercial line; $100k = incremental policy reform vs AMPA default)",
     )
 
 
@@ -778,6 +795,7 @@ def get_enterprise_catalog() -> list[dict[str, Any]]:
                 "has_feed": float(b.get("feed_livestock", 0.0)) > 0.0,
                 "has_custom_work": float(b.get("custom_work", 0.0)) > 0.0,
                 "has_corn_drying_toggle": bool(b.get("uses_live_corn_drying_share", False)),
+                "app_eligible": not key.startswith("odfap_ontario_dairy"),
                 "corn_drying_share_of_dsm": round(float(b.get("corn_drying_share_of_dsm", 0.0)), 4),
                 "term_loan_interest_published": bool(b.get("term_loan_interest_published", False)),
                 "non_cash_investment_interest": round(float(b.get("non_cash_investment_interest", 0.0)), 2),
@@ -891,6 +909,34 @@ def stress_test_enterprise_budget(
     wc_ratio = (new_wc / base_wc) if base_wc > 1.0 else 1.0
     n_op_int = b_op_int * wc_ratio * (r_new_op_pct / r0_op_pct)
 
+    # Optional Ontario ACC APP Interest-Free Cash-Advance Offset (strictly ineligible on supply-managed Dairy!)
+    app_eligible = not req.enterprise_key.startswith("odfap_ontario_dairy")
+    app_applied = bool(req.enable_app_interest_free and app_eligible)
+    app_eligible_principal_whole = 0.0
+    app_incremental_principal_whole = 0.0
+    app_savings_per_unit = 0.0
+    app_admin_fee_per_unit = 0.0
+    base_rev = float(b["gross_revenue"])
+    new_rev = base_rev * (1.0 + req.shock_output_price_pct / 100.0)
+    if app_applied and n_units > 0.0 and new_rev > 1.0:
+        eff_ampa_ratio = float(APP_CALIBRATION["statutory"]["effective_advance_rate_ratio"])  # 0.485
+        dur_yr = float(APP_CALIBRATION["statutory"]["duration_years"])  # 10.5 / 12 = 0.875 yr
+        acc_flat_fee = float(APP_CALIBRATION["admin_terms_by_prov"]["ON"]["flat_fee_cad"])  # $675 verified ACC PDF p. 20
+        whole_farm_rev = new_rev * n_units
+        ampa_ceiling = eff_ampa_ratio * whole_farm_rev
+        app_eligible_principal_whole = min(float(req.app_limit_cad), ampa_ceiling)
+        base_if_whole = min(float(req.app_baseline_limit_cad), ampa_ceiling)
+        app_incremental_principal_whole = max(0.0, app_eligible_principal_whole - base_if_whole)
+        # Savings bounded by actual whole-farm operating interest at shocked rate (cannot turn operating interest negative)
+        raw_whole_savings = app_incremental_principal_whole * (r_new_op_pct / 100.0) * dur_yr
+        # Apply ACC $675 flat admin fee only when entering from $0 baseline; intensive expansion ($100k -> $350k) = $0 marginal fee!
+        marginal_fee_whole = acc_flat_fee if req.app_baseline_limit_cad < 1.0 else 0.0
+        whole_op_int_before = n_op_int * n_units
+        eff_whole_savings = min(whole_op_int_before, raw_whole_savings)
+        app_savings_per_unit = eff_whole_savings / n_units
+        app_admin_fee_per_unit = marginal_fee_whole / n_units
+        n_op_int = max(0.0, n_op_int - app_savings_per_unit) + app_admin_fee_per_unit
+
     # Term-Loan Interest (only present when officially published in OMAFA workbook!) reprices at empirical Yr-1 ARDL ramp
     # Anchored to published workbook investment rate (acceleweflock.xlsx CapitalInvestment!D50 6.00%) or live Ontario ARDL eff rate
     pub_term_rate = b.get("term_rate_published_pct")
@@ -941,8 +987,6 @@ def stress_test_enterprise_budget(
             }
         )
 
-    base_rev = float(b["gross_revenue"])
-    new_rev = base_rev * (1.0 + req.shock_output_price_pct / 100.0)
     base_net = base_rev - base_tot_cost
     new_net = new_rev - new_tot_cost
 
@@ -983,6 +1027,16 @@ def stress_test_enterprise_budget(
         methodology_notes.append(
             f"Opt-in custom-work pass-through active using 4-operation OMAFA/ASABE cost shares @ ${asabe_spec['diesel_cad_per_l']:.2f}/L diesel (Fuel {asabe_spec['fuel']*100:.1f}%, Repairs {asabe_spec['repairs']*100:.1f}%, Labour {asabe_spec['labour']*100:.1f}%, Fixed/Mgmt {asabe_spec['fixed_mgmt']*100:.1f}%). {asabe_spec['citation']}"
         )
+    if app_applied:
+        methodology_notes.append(
+            f"Ontario ACC APP Interest-Free Offset active: AMPA s. 19(2) 48.5% collateral ceiling caps eligible advance at ${app_eligible_principal_whole:,.0f} "
+            f"(incremental tranche vs ${req.app_baseline_limit_cad:,.0f} baseline = ${app_incremental_principal_whole:,.0f} over 10.5 mo @ {r_new_op_pct:.2f}% operating rate; "
+            f"ACC Ontario $675 flat fee = $0 marginal on intensive expansion), saving ${app_savings_per_unit * n_units:,.0f} whole-farm (${app_savings_per_unit:.2f}/{b['unit_name']})."
+        )
+    elif req.enable_app_interest_free and not app_eligible:
+        methodology_notes.append(
+            "APP Interest-Free Offset is disabled on Ontario Dairy (supply-managed dairy, poultry, and eggs are statutorily ineligible under AMPA)."
+        )
 
     return {
         "enterprise_key": req.enterprise_key,
@@ -996,6 +1050,11 @@ def stress_test_enterprise_budget(
         "yield_label": b["yield_label"],
         "price_label": b["price_label"],
         "rent_toggle_applicable": rent_applicable,
+        "app_eligible": app_eligible,
+        "app_active": app_applied,
+        "app_eligible_principal_whole": round(app_eligible_principal_whole, 2),
+        "app_incremental_principal_whole": round(app_incremental_principal_whole, 2),
+        "app_whole_farm_savings": round((app_savings_per_unit - app_admin_fee_per_unit) * n_units, 2),
         "term_loan_interest_published": bool(b.get("term_loan_interest_published", False)),
         "user_term_debt_substitution_active": user_term_sub_applied,
         "non_cash_investment_interest_zeroed": round(non_cash_inv_zeroed, 2),

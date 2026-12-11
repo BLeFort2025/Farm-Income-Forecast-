@@ -19,6 +19,7 @@ interface BudgetCatalogItem {
   has_feed: boolean;
   has_custom_work?: boolean;
   has_corn_drying_toggle?: boolean;
+  app_eligible?: boolean;
   corn_drying_share_of_dsm?: number;
   term_loan_interest_published?: boolean;
   non_cash_investment_interest?: number;
@@ -46,6 +47,11 @@ interface StressResponse {
   yield_label: string;
   price_label: string;
   rent_toggle_applicable: boolean;
+  app_eligible?: boolean;
+  app_active?: boolean;
+  app_eligible_principal_whole?: number;
+  app_incremental_principal_whole?: number;
+  app_whole_farm_savings?: number;
   term_loan_interest_published?: boolean;
   user_term_debt_substitution_active?: boolean;
   non_cash_investment_interest_zeroed?: number;
@@ -86,6 +92,8 @@ export interface MacroSyncPayload {
   hogs_pct?: number;
   dairy_pct?: number;
   horticulture_greenhouse_pct: number;
+  app_interest_free_limit_cad?: number;
+  app_baseline_regime?: 'ampa_statutory_100k' | 'temp_250k_2026';
 }
 
 interface Props {
@@ -123,6 +131,9 @@ export const OntarioEnterpriseStressPanel: React.FC<Props> = ({ macroShocks }) =
   const [customDieselRegime, setCustomDieselRegime] = useState<'ofimp_oct2026_216' | 'omafa_base_135'>('ofimp_oct2026_216');
   const [enableTermDebtSub, setEnableTermDebtSub] = useState<boolean>(false);
   const [userTermDebtPerUnit, setUserTermDebtPerUnit] = useState<number>(25);
+  const [enableAppOffset, setEnableAppOffset] = useState<boolean>(false);
+  const [appLimitCad, setAppLimitCad] = useState<number>(350000);
+  const [appBaselineLimitCad, setAppBaselineLimitCad] = useState<number>(100000);
 
   const [pricePct, setPricePct] = useState<number>(0);
   const [fertPct, setFertPct] = useState<number>(0);
@@ -190,6 +201,9 @@ export const OntarioEnterpriseStressPanel: React.FC<Props> = ({ macroShocks }) =
           custom_work_diesel_regime: customDieselRegime,
           enable_user_term_debt_substitution: enableTermDebtSub,
           user_term_debt_per_unit: enableTermDebtSub ? Math.max(0, userTermDebtPerUnit || 0) : 0,
+          enable_app_interest_free: enableAppOffset,
+          app_limit_cad: appLimitCad,
+          app_baseline_limit_cad: appBaselineLimitCad,
         },
         ctrl.signal
       )
@@ -220,6 +234,9 @@ export const OntarioEnterpriseStressPanel: React.FC<Props> = ({ macroShocks }) =
     customDieselRegime,
     enableTermDebtSub,
     userTermDebtPerUnit,
+    enableAppOffset,
+    appLimitCad,
+    appBaselineLimitCad,
   ]);
 
   const handleSelectBudget = (key: string) => {
@@ -235,11 +252,23 @@ export const OntarioEnterpriseStressPanel: React.FC<Props> = ({ macroShocks }) =
       if (item.term_loan_interest_published) {
         setEnableTermDebtSub(false);
       }
+      if (item.app_eligible === false) {
+        setEnableAppOffset(false);
+      }
     }
   };
 
   const syncFromMacro = () => {
     setInterestBps(macroShocks.interest_rate_bps);
+    if (
+      activeItem?.app_eligible !== false &&
+      macroShocks.app_interest_free_limit_cad &&
+      macroShocks.app_interest_free_limit_cad > 100000
+    ) {
+      setEnableAppOffset(true);
+      setAppLimitCad(macroShocks.app_interest_free_limit_cad);
+      setAppBaselineLimitCad(macroShocks.app_baseline_regime === 'temp_250k_2026' ? 250000 : 100000);
+    }
     setFertPct(macroShocks.fertilizer_pct);
     setFuelPct(macroShocks.fuel_pct);
     setFeedPct(macroShocks.feed_pct);
@@ -524,6 +553,81 @@ export const OntarioEnterpriseStressPanel: React.FC<Props> = ({ macroShocks }) =
               )}
             </div>
           )}
+
+          {/* Ontario ACC Advance Payments Program (APP) Per-Farm Cash-Advance Toggle */}
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-2 pt-2 border-t border-[#EDE6DE]">
+            <label
+              className={`inline-flex items-center gap-2 ${
+                activeItem?.app_eligible === false ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'
+              }`}
+              title={
+                activeItem?.app_eligible === false
+                  ? 'Supply-managed dairy is statutorily ineligible for APP under AMPA'
+                  : 'Apply Ontario ACC Advance Payments Program interest-free offset (capped by AMPA s. 19(2) 48.5% revenue ceiling)'
+              }
+            >
+              <input
+                type="checkbox"
+                checked={enableAppOffset}
+                disabled={activeItem?.app_eligible === false}
+                onChange={(e) => setEnableAppOffset(e.target.checked)}
+                className="accent-[#D7182A]"
+              />
+              <span className="font-medium">
+                ACC Ontario APP Cash-Advance Offset
+                {activeItem?.app_eligible === false ? ' (Ineligible — Supply-Managed Dairy)' : ''}
+              </span>
+            </label>
+            {enableAppOffset && activeItem?.app_eligible !== false && (
+              <>
+                <div className="inline-flex rounded-md border border-[#D8D0C5] overflow-hidden bg-white text-[11px]">
+                  {[
+                    { lim: 250000, lbl: '$250k' },
+                    { lim: 350000, lbl: '$350k' },
+                  ].map((opt) => (
+                    <button
+                      key={opt.lim}
+                      type="button"
+                      onClick={() => setAppLimitCad(opt.lim)}
+                      className={`px-2 py-0.5 font-display font-bold ${
+                        appLimitCad === opt.lim ? 'bg-[#334B58] text-white' : 'text-[#334B58] hover:bg-[#EDE6DE]/60'
+                      }`}
+                    >
+                      {opt.lbl}
+                    </button>
+                  ))}
+                </div>
+                <div className="inline-flex items-center gap-1.5 text-[11px] text-[#5B6B76]">
+                  <span>vs.</span>
+                  <div className="inline-flex rounded-md border border-[#D8D0C5] overflow-hidden bg-white">
+                    {[
+                      { base: 100000, lbl: '$100k AMPA' },
+                      { base: 0, lbl: '$0 (Full Line)' },
+                    ].map((opt) => (
+                      <button
+                        key={opt.base}
+                        type="button"
+                        onClick={() => setAppBaselineLimitCad(opt.base)}
+                        className={`px-2 py-0.5 font-display font-bold ${
+                          appBaselineLimitCad === opt.base
+                            ? 'bg-[#ECA842] text-[#1A242B]'
+                            : 'text-[#334B58] hover:bg-[#EDE6DE]/60'
+                        }`}
+                      >
+                        {opt.lbl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                {result?.app_active && (
+                  <span className="ml-auto px-2 py-0.5 rounded bg-[#2D6A4F]/10 text-[#2D6A4F] text-[11px] font-display font-bold tabular-nums">
+                    APP Ceiling: {fmtWhole(result.app_eligible_principal_whole || 0)} · Whole-Farm Savings:{' '}
+                    {fmtWhole(result.app_whole_farm_savings || 0, true)}
+                  </span>
+                )}
+              </>
+            )}
+          </div>
         </div>
 
         {/* Granular Micro-Budget Sliders */}

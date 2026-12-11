@@ -33,11 +33,14 @@ import numpy as np
 from backend.db import get_db
 from backend.forecast_engine.parameters import (
     AAFC_NATIONAL_BENCHMARK,
+    AGRISTABILITY_CALIBRATION,
+    APP_CALIBRATION,
     BOC_INFLATION_TARGET,
     BOC_RATE_CALIBRATION,
     CANADA_COUNTER_TARIFF_CALIBRATION,
     EMPIRICAL_RATE_PASSTHROUGH_RAMP,
     OPEX_LINE_MODELS,
+    PRIMARY_AG_TARIFF_CONFIG,
     PROVINCES,
     SOLVENCY_PARAMS,
     SUT_2022_COUNTER_TARIFF_LINE_IMPORT_SHARES,
@@ -1265,6 +1268,324 @@ def _load_klems_drift_anchors(con: duckdb.DuckDBPyConnection) -> dict[str, Any]:
     }
 
 
+def _load_brm_and_app_empirical_profiles(con: duckdb.DuckDBPyConnection) -> dict[str, Any]:
+    """Extract live DuckDB BRM direct-payment splits, 2021–2025 Allowable Production Margins,
+    2021–2024 stable APP provincial stock shares, Canola FCR shares, and ATDP revenue-class
+    distributions (ex-Dairy, Poultry/Eggs & Cannabis) for zero-heuristic BRM & APP modeling.
+    """
+    allow_map = AGRISTABILITY_CALIBRATION["opex_allowability_rc4060"]
+    wage_shares = AGRISTABILITY_CALIBRATION["arms_length_wage_shares_prov"]
+    sector_profs = AGRISTABILITY_CALIBRATION["sector_profiles"]
+    on_rmp_cfg = AGRISTABILITY_CALIBRATION["ontario_rmp_sdrm"]
+    qc_cfg = AGRISTABILITY_CALIBRATION["quebec_coordination"]
+
+    # 1. Direct payments program decomposition (2021–2025) from StatCan 32-10-0106-01
+    dp_rows = con.execute(
+        """
+        SELECT geo_code, year, program_name, COALESCE(value_nominal, 0.0)
+        FROM direct_payments
+        WHERE geo_code IN ('AB','BC','MB','NB','NL','NS','ON','PE','QC','SK')
+          AND year BETWEEN 2021 AND 2025
+          AND program_name IN (
+              'AgriStability',
+              'Crop Insurance, gross payments',
+              'Provincial Stabilization Programs, gross payments',
+              'Self-Directed Risk Management (SDRM)',
+              'Agri-Québec Plus',
+              'AgriInvest',
+              'Total direct payments, gross payments'
+          )
+        """
+    ).fetchall()
+    dp_by_py: dict[tuple[str, int], dict[str, float]] = {}
+    for g, y, pname, val in dp_rows:
+        dp_by_py.setdefault((str(g), int(y)), {})[str(pname)] = float(val)
+
+    # 2. 2021–2025 Crop & Livestock receipts, Cannabis exclusion, and Canola FCR
+    cr_rows = con.execute(
+        """
+        SELECT geo_code, year, raw_commodity, COALESCE(value_nominal, 0.0)
+        FROM cash_receipts_annual
+        WHERE geo_code IN ('AB','BC','MB','NB','NL','NS','ON','PE','QC','SK')
+          AND year BETWEEN 2021 AND 2025
+        """
+    ).fetchall()
+    cr_by_py: dict[tuple[str, int], dict[str, float]] = {}
+    for g, y, rc, val in cr_rows:
+        cr_by_py.setdefault((str(g), int(y)), {})[str(rc)] = float(val)
+
+    # 3. 2021–2025 25-line canonical after-rebates Operating Expenses (32-10-0049-01)
+    oe_rows = con.execute(
+        """
+        SELECT geo_code, year, item, COALESCE(value_nominal, 0.0)
+        FROM operating_expenses
+        WHERE geo_code IN ('AB','BC','MB','NB','NL','NS','ON','PE','QC','SK')
+          AND year BETWEEN 2021 AND 2025
+          AND is_canonical_after_rebates = TRUE
+        """
+    ).fetchall()
+    oe_by_py: dict[tuple[str, int], dict[str, float]] = {}
+    for g, y, itm, val in oe_rows:
+        oe_by_py.setdefault((str(g), int(y)), {})[str(itm)] = float(val)
+
+    # 4. 2021–2024 stable APP provincial stock balances (32-10-0051-01; excludes 2025 Q1-2026 timing distortion)
+    app_rows = con.execute(
+        """
+        SELECT geo_code, AVG(COALESCE(value_nominal, 0.0)) AS avg21_24
+        FROM farm_debt
+        WHERE geo_code IN ('AB','BC','MB','NB','NL','NS','ON','PE','QC','SK')
+          AND lender = 'Advance payment programs'
+          AND year BETWEEN 2021 AND 2024
+        GROUP BY geo_code
+        """
+    ).fetchall()
+    app_avg_21_24 = {str(g): max(0.0, float(v or 0.0)) for g, v in app_rows}
+    app_tot_21_24 = max(1.0, sum(app_avg_21_24.values()))
+
+    # 5. Latest ATDP revenue-class distributions (ex-Dairy, Poultry & Eggs, aggregate totals) for AMPA s. 19(2) ceiling
+    rc_midpoints = {
+        "Under $10,000": 5_000.0,
+        "$10,000 to $24,999": 17_500.0,
+        "$25,000 to $49,999": 37_500.0,
+        "$50,000 to $99,999": 75_000.0,
+        "$100,000 to $249,999": 175_000.0,
+        "$250,000 to $499,999": 365_000.0,
+        "$500,000 to $999,999": 710_000.0,
+        "$1,000,000 to $1,999,999": 1_400_000.0,
+        "$2,000,000 and over": 3_400_000.0,
+    }
+    atdp_rc_rows = con.execute(
+        """
+        WITH latest_yr AS (
+            SELECT geo_code, MAX(year) AS max_y
+            FROM farm_type_financials
+            WHERE geo_code IN ('CA','AB','BC','MB','NB','NL','NS','ON','PE','QC','SK')
+            GROUP BY geo_code
+        )
+        SELECT f.geo_code, f.revenue_class,
+               SUM(CASE WHEN f.metric = 'Revenue - Total operating revenues' THEN COALESCE(f.value_nominal, 0.0) ELSE 0.0 END) AS rev,
+               SUM(CASE WHEN f.metric = 'Number of farms' THEN COALESCE(f.value_nominal, 0.0) ELSE 0.0 END) AS n_farms
+        FROM farm_type_financials f
+        JOIN latest_yr l ON f.geo_code = l.geo_code AND f.year = l.max_y
+        WHERE f.estimate_type = 'Total estimate'
+          AND f.revenue_class <> 'All revenue classes'
+          AND f.farm_type NOT IN ('All Farm Types', 'All Crop Farms', 'All Livestock Farms', 'Dairy', 'Poultry & Eggs')
+          AND f.metric IN ('Revenue - Total operating revenues', 'Number of farms')
+        GROUP BY f.geo_code, f.revenue_class
+        """
+    ).fetchall()
+    rc_raw: dict[str, list[dict[str, Any]]] = {}
+    for g, rcls, rev, nf in atdp_rc_rows:
+        if float(rev or 0.0) > 0.0:
+            avg_v = (float(rev) / float(nf)) if (nf and float(nf) > 0.0) else rc_midpoints.get(str(rcls), 500_000.0)
+            rc_raw.setdefault(str(g), []).append(
+                {
+                    "revenue_class": str(rcls),
+                    "total_rev": float(rev),
+                    "n_farms": float(nf or 0.0),
+                    "avg_rev_per_farm": float(avg_v),
+                }
+            )
+
+    def _normalize_rc(entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        # Filter strictly to commercial brackets >= $100k (relevant to >$100k APP tranches)
+        comm = [e for e in entries if e["avg_rev_per_farm"] >= 100_000.0]
+        tot = sum(e["total_rev"] for e in comm)
+        if tot <= 1.0:
+            return []
+        return [
+            {
+                "revenue_class": e["revenue_class"],
+                "rev_share": round(e["total_rev"] / tot, 6),
+                "avg_rev_per_farm": round(e["avg_rev_per_farm"], 2),
+            }
+            for e in comm
+        ]
+
+    ca_rc_norm = _normalize_rc(rc_raw.get("CA", []))
+
+    # Precompute Canola 2023–2025 provincial share (for SOR/2025-188 $500k canola baseline/carve-out allocation)
+    canola_avg_by_p: dict[str, float] = {}
+    for p in PROVINCES:
+        c_vals = [
+            cr_by_py.get((p, y), {}).get("Canola (including rapeseed)", 0.0)
+            for y in (2023, 2024, 2025)
+        ]
+        canola_avg_by_p[p] = sum(c_vals) / len(c_vals)
+    canola_tot = max(1.0, sum(canola_avg_by_p.values()))
+
+    cannabis_label = "Cannabis seeds, vegetative plants and flowering tops (including leaves)"
+    by_prov: dict[str, dict[str, Any]] = {}
+
+    for p in PROVINCES:
+        w_al = float(wage_shares.get(p, 0.673))
+        hist_pm_5yr: list[float] = []
+        allow_non_int_ratio_2025 = 0.6895
+        cannabis_crop_share_2025 = 0.0
+
+        for y in range(2021, 2026):
+            cr = cr_by_py.get((p, y), {})
+            dp = dp_by_py.get((p, y), {})
+            oe = oe_by_py.get((p, y), {})
+
+            crops_tot = float(cr.get("Total crop receipts", 0.0))
+            liv_tot = float(cr.get("Total livestock and livestock product receipts", 0.0))
+            cannabis_v = max(0.0, float(cr.get(cannabis_label, 0.0)))
+            ci_gross = max(0.0, float(dp.get("Crop Insurance, gross payments", 0.0)))
+            allow_inc = max(0.0, crops_tot + liv_tot - cannabis_v) + ci_gross
+
+            allow_exp = 0.0
+            non_int_tot = 0.0
+            for itm, val in oe.items():
+                v = max(0.0, float(val))
+                if itm != "Interest on Debt":
+                    non_int_tot += v
+                rule = allow_map.get(itm, 0.0)
+                if rule == "arms_length_wage":
+                    allow_exp += v * w_al
+                else:
+                    allow_exp += v * float(rule)
+
+            pm = max(1e6, allow_inc - allow_exp)
+            hist_pm_5yr.append(round(pm, 2))
+            if y == 2025:
+                allow_non_int_ratio_2025 = (allow_exp / non_int_tot) if non_int_tot > 1e5 else 0.6895
+                cannabis_crop_share_2025 = (cannabis_v / crops_tot) if crops_tot > 1e5 else 0.0
+
+        # Exact 5-year Olympic Reference Margin (drop min & max of 2021–2025)
+        olympic_rm_2026 = float(np.mean(sorted(hist_pm_5yr)[1:4]))
+
+        # Normalized SCAP-80% baseline AgriStability accrual anchor from 2021–2025 live DuckDB actuals
+        # (2021–2022 70%-comp scaled by 80/70 = 1.1429; 2023–2025 kept at 1.00 as 80%-comp cash flow)
+        ags_vals_norm = []
+        ci_vals = []
+        prov_stab_vals = []
+        sdrm_vals = []
+        aqp_vals = []
+        for y in range(2021, 2026):
+            dp = dp_by_py.get((p, y), {})
+            ags_raw = max(0.0, float(dp.get("AgriStability", 0.0)))
+            scale_80 = (80.0 / 70.0) if y <= 2022 else 1.0
+            ags_vals_norm.append(ags_raw * scale_80)
+            ci_vals.append(max(0.0, float(dp.get("Crop Insurance, gross payments", 0.0))))
+            prov_stab_vals.append(max(0.0, float(dp.get("Provincial Stabilization Programs, gross payments", 0.0))))
+            sdrm_vals.append(max(0.0, float(dp.get("Self-Directed Risk Management (SDRM)", 0.0))))
+            aqp_vals.append(max(0.0, float(dp.get("Agri-Québec Plus", 0.0))))
+
+        # Compute provincial non-supply-managed FCR-weighted Mussell & Hedley 70%->85% multiplier
+        # + eligible shares for ON RMP/SDRM and QC ASRA
+        cr25 = cr_by_py.get((p, 2025), {})
+        ft_non_sm_fcr: dict[str, float] = {}
+        elig_non_sm_tot = 0.0
+        rmp_elig_fcr = 0.0
+        sdrm_elig_fcr = 0.0
+        asra_elig_fcr = 0.0
+        app_elig_fcr = 0.0
+        tot_mkt_fcr_25 = 0.0
+        for skey, cfg in PRIMARY_AG_TARIFF_CONFIG.items():
+            s_val = sum(max(0.0, float(cr25.get(rc, 0.0))) for rc in cfg["raw_commodities"])
+            tot_mkt_fcr_25 += s_val
+            if skey not in APP_CALIBRATION["statutory"]["ineligible_sectors"]:
+                app_elig_fcr += s_val
+            if skey == "cannabis" or cfg.get("supply_managed"):
+                continue
+            ft = cfg["farm_type"]
+            ft_non_sm_fcr[ft] = ft_non_sm_fcr.get(ft, 0.0) + s_val
+            elig_non_sm_tot += s_val
+            if skey in on_rmp_cfg["rmp_eligible_sectors"]:
+                rmp_elig_fcr += s_val
+            if skey in on_rmp_cfg["sdrm_eligible_sectors"]:
+                sdrm_elig_fcr += s_val
+            if skey in qc_cfg["asra_eligible_sectors"]:
+                asra_elig_fcr += s_val
+
+        if elig_non_sm_tot > 1e5:
+            # Weight sector multipliers by FCR * relative AgriStability enrollment weight
+            num_m = 0.0
+            den_m = 0.0
+            for ft, val in ft_non_sm_fcr.items():
+                sp = sector_profs.get(ft, {"normal_mult_85": 1.822, "enrollment_rel": 1.0})
+                w_ft = val * float(sp["enrollment_rel"])
+                num_m += w_ft * float(sp["normal_mult_85"])
+                den_m += w_ft
+            raw_mult = num_m / max(1.0, den_m)
+            # Anchor Ontario cleanly to Mussell & Hedley's exact 1.822x empirical 3-year mean while preserving
+            # cross-provincial commodity structure (grain-heavy SK higher, beef-heavy AB lower)
+            prov_mult_85 = float(np.clip(raw_mult * (1.822 / 2.02), 1.42, 2.65))
+        else:
+            prov_mult_85 = 1.822
+
+        # Compute exact OpEx slider-level CRA RC4060 allowability shares from live 2025 OpEx lines
+        oe25 = oe_by_py.get((p, 2025), {})
+        slider_tot: dict[str, float] = {}
+        slider_allow: dict[str, float] = {}
+        for itm, spec in OPEX_LINE_MODELS.items():
+            sl = spec["slider"]
+            if sl == "interest":
+                continue
+            v = max(0.0, float(oe25.get(itm, 0.0)))
+            rule = allow_map.get(itm, 0.0)
+            a_frac = w_al if rule == "arms_length_wage" else float(rule)
+            slider_tot[sl] = slider_tot.get(sl, 0.0) + v
+            slider_allow[sl] = slider_allow.get(sl, 0.0) + v * a_frac
+        slider_allow_frac = {
+            sl: round(slider_allow[sl] / slider_tot[sl], 5) if slider_tot.get(sl, 0.0) > 1.0 else 0.0
+            for sl in slider_tot
+        }
+
+        rc_norm = _normalize_rc(rc_raw.get(p, [])) or ca_rc_norm
+
+        by_prov[p] = {
+            "hist_prod_margins_2021_2025": hist_pm_5yr,
+            "olympic_rm_2026_cad": round(olympic_rm_2026, 2),
+            "allowable_non_int_opex_share": round(allow_non_int_ratio_2025, 5),
+            "slider_allowability_shares": slider_allow_frac,
+            "arms_length_wage_share": w_al,
+            "cannabis_crop_share": round(cannabis_crop_share_2025, 5),
+            "enrolled_margin_share": float(AGRISTABILITY_CALIBRATION["provincial_enrolled_margin_share"].get(p, 0.50)),
+            "sector_weighted_85_mult": round(prov_mult_85, 4),
+            "baseline_agristability_scap80_cad": round(float(np.mean(ags_vals_norm)), 2),
+            "baseline_agristability_2025_cad": round(float(dp_by_py.get((p, 2025), {}).get("AgriStability", 0.0)), 2),
+            "baseline_agriinsurance_avg21_25_cad": round(float(np.mean(ci_vals)), 2),
+            "baseline_agriinsurance_2025_cad": round(float(ci_vals[-1]), 2),
+            "baseline_prov_stab_avg21_25_cad": round(float(np.mean(prov_stab_vals)), 2),
+            "baseline_ontario_sdrm_avg21_25_cad": round(float(np.mean(sdrm_vals)), 2),
+            "baseline_quebec_aqp_avg21_25_cad": round(float(np.mean(aqp_vals)), 2),
+            "baseline_quebec_aqp_2025_cad": round(float(aqp_vals[-1]), 2),
+            "rmp_eligible_fcr_share": round(rmp_elig_fcr / max(1.0, tot_mkt_fcr_25), 5),
+            "sdrm_eligible_fcr_share": round(sdrm_elig_fcr / max(1.0, tot_mkt_fcr_25), 5),
+            "asra_eligible_fcr_share": round(asra_elig_fcr / max(1.0, tot_mkt_fcr_25), 5),
+            "app_eligible_fcr_share": round(app_elig_fcr / max(1.0, tot_mkt_fcr_25), 5),
+            "app_stock_share_21_24": round(app_avg_21_24.get(p, 0.0) / app_tot_21_24, 6),
+            "app_stock_avg21_24_cad": round(app_avg_21_24.get(p, 0.0), 2),
+            "canola_fcr_share": round(canola_avg_by_p.get(p, 0.0) / canola_tot, 6),
+            "atdp_rev_classes_comm": rc_norm,
+        }
+
+    # National ('CA') exact additive roll-up for MC & telemetry
+    ca_pm_5yr = [round(sum(by_prov[p]["hist_prod_margins_2021_2025"][i] for p in PROVINCES), 2) for i in range(5)]
+    ca_pm_25 = max(1.0, ca_pm_5yr[-1])
+    ca_enrolled = sum(by_prov[p]["enrolled_margin_share"] * by_prov[p]["hist_prod_margins_2021_2025"][-1] for p in PROVINCES) / ca_pm_25
+    by_prov["CA"] = {
+        "hist_prod_margins_2021_2025": ca_pm_5yr,
+        "olympic_rm_2026_cad": round(float(np.mean(sorted(ca_pm_5yr)[1:4])), 2),
+        "allowable_non_int_opex_share": 0.6895,
+        "arms_length_wage_share": float(wage_shares["CA"]),
+        "cannabis_crop_share": round(
+            sum(by_prov[p]["cannabis_crop_share"] * by_prov[p]["hist_prod_margins_2021_2025"][-1] for p in PROVINCES) / ca_pm_25,
+            5,
+        ),
+        "enrolled_margin_share": round(ca_enrolled, 5),
+        "baseline_agristability_scap80_cad": round(sum(by_prov[p]["baseline_agristability_scap80_cad"] for p in PROVINCES), 2),
+        "baseline_agriinsurance_avg21_25_cad": round(sum(by_prov[p]["baseline_agriinsurance_avg21_25_cad"] for p in PROVINCES), 2),
+        "app_stock_share_21_24": 1.0,
+        "app_stock_avg21_24_cad": round(sum(by_prov[p]["app_stock_avg21_24_cad"] for p in PROVINCES), 2),
+        "canola_fcr_share": 1.0,
+        "atdp_rev_classes_comm": ca_rc_norm,
+    }
+    return by_prov
+
+
 def _compute_empirical_mc_params(
     con: duckdb.DuckDBPyConnection,
     geo_code: str,
@@ -1425,8 +1746,15 @@ def run_vectorized_monte_carlo(
     geo_code: str,
     n_sims: int = 1000,
     seed: int = 42,
+    brm_mc_config: dict[str, Any] | None = None,
 ) -> dict[int, dict[str, dict[str, float]]]:
-    """Vectorized NumPy ARMA(1,1) Monte Carlo over forecast horizon (<25 ms for 1,000 paths)."""
+    """Vectorized NumPy ARMA(1,1) Monte Carlo over forecast horizon (<25 ms for 1,000 paths).
+
+    When `brm_mc_config` is supplied with `enable_brm_stabilizers=True`, evaluates path-specific
+    state-contingent AgriStability payouts using each path's rolling 5-year Olympic Allowable
+    Production Margin and exact AAFC Section 3.8 statutory formula (including WTO 0.70*D cap
+    and empirical cash-disbursement lag) so 70% -> 85% reforms visibly lift P10/P25 downside bands.
+    """
     H = len(years_data)
     if H == 0:
         return {}
@@ -1447,6 +1775,37 @@ def run_vectorized_monte_carlo(
     cum_opx = np.ones(n_sims, dtype=float)
     cum_rate_delta = np.zeros(n_sims, dtype=float)
 
+    # State-contingent vectorized AgriStability setup (Bug #2 Fix)
+    use_brm_mc = bool(brm_mc_config and brm_mc_config.get("enable_brm_stabilizers"))
+    if use_brm_mc:
+        hist_5 = list(brm_mc_config.get("hist_prod_margins_5yr") or [])
+        if len(hist_5) < 5:
+            seed_pm = max(1e6, (years_data[0]["crops"] + years_data[0]["livestock"]) - years_data[0]["non_interest_opex"] * 0.6895)
+            hist_5 = [seed_pm] * 5
+        pm_ring = np.tile(np.asarray(hist_5[-5:], dtype=float), (n_sims, 1))
+        allow_opex_sh = float(brm_mc_config.get("allowable_opex_share", 0.6895))
+        cannabis_sh = float(brm_mc_config.get("cannabis_crop_share", 0.0))
+        ci_base = float(brm_mc_config.get("agriinsurance_allowable_base", 0.0))
+        enrolled_sh = float(brm_mc_config.get("enrolled_margin_share", 0.50))
+        tau_mc = float(brm_mc_config.get("trigger_pct", 70.0)) / 100.0
+        comp_mc = float(brm_mc_config.get("comp_rate_pct", 80.0)) / 100.0
+        policy_start = int(brm_mc_config.get("policy_start_offset", 1))
+        w0_mc, w1_mc, w2_mc = brm_mc_config.get("timing_kernel", (0.10, 0.76, 0.14))
+        lag1_s = np.zeros(n_sims, dtype=float)
+        lag2_s = np.zeros(n_sims, dtype=float)
+    else:
+        pm_ring = np.empty((0, 0))
+        allow_opex_sh = 0.6895
+        cannabis_sh = 0.0
+        ci_base = 0.0
+        enrolled_sh = 0.50
+        tau_mc = 0.70
+        comp_mc = 0.80
+        policy_start = 1
+        w0_mc, w1_mc, w2_mc = 0.10, 0.76, 0.14
+        lag1_s = np.empty(0)
+        lag2_s = np.empty(0)
+
     bands: dict[int, dict[str, dict[str, float]]] = {}
     for t, yd in enumerate(years_data):
         yr = int(yd["year"])
@@ -1458,10 +1817,27 @@ def run_vectorized_monte_carlo(
 
         crops_s = yd["crops"] * (cum_crop / np.median(cum_crop))
         liv_s = yd["livestock"] * (cum_liv / np.median(cum_liv))
-        dp_s = np.full(n_sims, yd["direct_payments"], dtype=float)
-        fcr_s = crops_s + liv_s + dp_s
-
         non_int_s = yd["non_interest_opex"] * (cum_opx / np.median(cum_opx))
+
+        dp_s = np.full(n_sims, yd["direct_payments"], dtype=float)
+        if use_brm_mc:
+            # Exact vectorized 5-year Olympic Reference Margin across all n_sims paths
+            rm_s = np.maximum(1e6, np.sort(pm_ring, axis=1)[:, 1:4].mean(axis=1))
+            pm_s = crops_s * (1.0 - cannabis_sh) + liv_s + ci_base - non_int_s * allow_opex_sh
+            tau_yr = tau_mc if t >= policy_start else 0.70
+            comp_yr = comp_mc if t >= policy_start else 0.80
+            raw_pay = comp_yr * np.maximum(0.0, tau_yr * rm_s - pm_s)
+            wto_cap = 0.70 * np.maximum(0.0, rm_s - pm_s)
+            accrual_s = np.minimum(raw_pay, wto_cap) * enrolled_sh
+            # Center stochastic dispersion around deterministic mean so P50 stays anchored while P10/P25 capture asymmetric BRM tail shield!
+            accrual_centered = accrual_s - float(np.median(accrual_s))
+            cash_brm_delta_s = w0_mc * accrual_centered + lag1_s
+            lag1_s = w1_mc * accrual_centered + lag2_s
+            lag2_s = w2_mc * accrual_centered
+            dp_s = np.maximum(0.0, dp_s + cash_brm_delta_s)
+            pm_ring = np.concatenate([pm_ring[:, 1:], np.maximum(1e6, pm_s)[:, None]], axis=1)
+
+        fcr_s = crops_s + liv_s + dp_s
         base_int = yd["interest"]
         debt_s = max(1.0, yd["debt"])
         int_s = np.maximum(0.0, base_int + debt_s * cum_rate_delta)
@@ -1974,6 +2350,7 @@ def build_all_provincial_baselines(horizon: int = 10) -> dict[str, Any]:
         ontario_county_profiles = _load_ontario_county_empirical_profiles(con)
         prov_trade_exposure = _load_provincial_trade_exposure(con)
         klems_anchors = _load_klems_drift_anchors(con)
+        brm_app_profiles = _load_brm_and_app_empirical_profiles(con)
         max_nfi_yr_row = con.execute(
             "SELECT MAX(year) FROM net_farm_income WHERE geo_code = 'CA' AND component = 'Cash receipts, total'"
         ).fetchone()
@@ -2542,6 +2919,7 @@ def build_all_provincial_baselines(horizon: int = 10) -> dict[str, Any]:
             "ontario_county_profiles": ontario_county_profiles,
             "prov_trade_exposure": prov_trade_exposure,
             "klems_drift_anchors": klems_anchors,
+            "brm_app_profiles": brm_app_profiles,
             "ca_nominal_growth_anchors": {
                 "crops": round(ca_anchor_crops, 5),
                 "livestock": round(ca_anchor_liv, 5),

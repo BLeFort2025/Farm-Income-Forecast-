@@ -279,3 +279,170 @@ def test_all_six_empirical_calibration_packs():
     d100 = abs(sk100["shocked_series"][0]["fcr"] - sk100["baseline_series"][0]["fcr"])
     assert d50 > 500_000_000.0
     assert d100 < d50 * 1.35
+
+
+def test_brm_policy_reforms_85pct_and_app_350k_statutory_invariants():
+    """Verify zero-heuristic AgriStability 85%, APP $350k, shock interactions, MC P10 lift & 10-prov additivity."""
+    # 1. Pure Policy Reform: CA 85% AgriStability + $350k APP vs 2027+ AMPA $100k statutory default
+    r_ca = client.post(
+        "/api/forecast/simulate",
+        json={
+            "geo": "CA",
+            "horizon": 5,
+            "agristability_trigger_pct": 85.0,
+            "agristability_fee_scales_with_trigger": True,
+            "agristability_reenrollment_mode": "short_run",
+            "app_baseline_regime": "ampa_statutory_100k",
+            "app_interest_free_limit_cad": 350_000.0,
+            "include_mc": True,
+            "n_sims": 600,
+        },
+    ).json()
+    assert r_ca["is_zero_shock"] is False
+    assert r_ca["is_zero_market_shock"] is True
+    assert r_ca["is_policy_reform_active"] is True
+    af_ca = r_ca["fiscal_cost_summary"]["annual_focus"]
+    # Statutory APP fiscal bounds at 4.95% Dec 2026 Prime (~$75M int + $10.8M 0.48% default = ~$85.6M)
+    assert 75_000_000.0 < af_ca["federal_app_total_cost"] < 98_000_000.0
+    assert 9_500_000.0 < af_ca["federal_app_default_cost"] < 12_500_000.0
+    # Statutory fee scaling (+21.43%): CA fee delta > $14M
+    assert af_ca["agristability_fee_delta"] > 14_000_000.0
+    # Ontario RMP 35% offset & Quebec AQP 100% displacement active
+    assert af_ca["ontario_rmp_offset_accrual"] > 8_000_000.0
+    assert af_ca["quebec_aqp_displacement_accrual"] > 14_000_000.0
+    # Bug #2 Fix: 85% AgriStability visibly lifts steady-state P10 Monte Carlo downside NCI!
+    assert r_ca["policy_interaction_summary"]["focus_year_cash"]["mc_p10_nci_lift"] > 50_000_000.0
+    # Exact 100% waterfall reconciliation with APP Relief + AgStab Fees channels
+    wf = r_ca["waterfall"]
+    assert abs((wf[0]["value"] + sum(x["value"] for x in wf[1:-1])) - wf[-1]["value"]) < 1.0
+
+    # Fee freeze toggle reduces fee delta cleanly below statutory scaling
+    r_freeze = client.post(
+        "/api/forecast/simulate",
+        json={
+            "geo": "ON",
+            "agristability_trigger_pct": 85.0,
+            "agristability_fee_scales_with_trigger": False,
+            "agristability_reenrollment_mode": "static",
+            "include_mc": False,
+        },
+    ).json()
+    assert r_freeze["fiscal_cost_summary"]["annual_focus"]["agristability_fee_delta"] == 0.0
+
+    # 2. APP $350k Counterfactual Comparison: 2026 Temp ($250k NC / $500k Canola) vs Permanent $350k
+    # Ontario gains (+$100k non-canola headroom); Saskatchewan canola loses $350k-$500k carve-out unless kept
+    r_on_250 = client.post(
+        "/api/forecast/simulate",
+        json={
+            "geo": "ON",
+            "app_baseline_regime": "temp_250k_2026",
+            "app_interest_free_limit_cad": 350_000.0,
+            "include_mc": False,
+        },
+    ).json()
+    assert r_on_250["fiscal_cost_summary"]["annual_focus"]["producer_app_savings_net"] > 1_500_000.0
+    r_ca_250 = client.post(
+        "/api/forecast/simulate",
+        json={
+            "geo": "CA",
+            "app_baseline_regime": "temp_250k_2026",
+            "app_interest_free_limit_cad": 350_000.0,
+            "include_mc": False,
+        },
+    ).json()
+    # Prompt B exact benchmark: replacing 2026 temp with permanent $350k is modestly expansionary (+$10M-$16M/yr Fed)
+    assert 9_000_000.0 < r_ca_250["fiscal_cost_summary"]["annual_focus"]["federal_app_total_cost"] < 16_000_000.0
+
+    # 3. Super-Additive Policy x Shock Synergy: Spring Margin Squeeze (ON) & +200 bps Interest Hike (CA)
+    r_sqz = client.post(
+        "/api/forecast/simulate",
+        json={
+            "geo": "ON",
+            "horizon": 5,
+            "shock_start_offset": 1,
+            "fertilizer_pct": 25.0,
+            "fuel_pct": 30.0,
+            "grains_oilseeds_pct": -15.0,
+            "agristability_trigger_pct": 85.0,
+            "app_interest_free_limit_cad": 350_000.0,
+            "include_mc": False,
+        },
+    ).json()
+    pi_sqz = r_sqz["policy_interaction_summary"]["cumulative_cash"]
+    assert pi_sqz["net_policy_shield"] > pi_sqz["pure_policy_reform_delta"]
+    assert pi_sqz["interaction_synergy"] > 50_000_000.0  # Super-additive 70%->85% shield!
+    # Bug #3 Fix: Ontario 48 counties receive positive BRM + APP propagation
+    cty_brm_sum = sum(c["brm_offset"] for c in r_sqz["ontario_county_impacts"])
+    cty_app_sum = sum(c["app_savings"] for c in r_sqz["ontario_county_impacts"])
+    assert cty_brm_sum > 20_000_000.0
+    assert cty_app_sum > 5_000_000.0
+    # Dairy & Poultry receive strictly $0 APP savings (AMPA statutory exclusion)
+    ft_map = {f["farm_type"]: f for f in r_sqz["farm_type_impacts"]}
+    assert ft_map["Dairy"]["app_savings"] == 0.0
+    assert ft_map["Poultry & Eggs"]["app_savings"] == 0.0
+    assert ft_map["Oilseed & Grain"]["app_savings"] > 1_000_000.0
+
+    # +200 bps Interest Rate Hike x APP $350k multiplicative hedge synergy
+    r_rate = client.post(
+        "/api/forecast/simulate",
+        json={
+            "geo": "CA",
+            "horizon": 5,
+            "shock_start_offset": 1,
+            "interest_rate_bps": 200.0,
+            "agristability_trigger_pct": 70.0,
+            "app_interest_free_limit_cad": 350_000.0,
+            "include_mc": False,
+        },
+    ).json()
+    assert r_rate["policy_interaction_summary"]["cumulative_cash"]["interaction_synergy"] > 100_000_000.0
+
+    # 4. Exact Σ 10 Provinces ≡ Canada Additivity Under Combined BRM Reform + Market Shock
+    combo = {
+        "horizon": 5,
+        "shock_start_offset": 1,
+        "fertilizer_pct": 20.0,
+        "us_export_tariff_pct": 15.0,
+        "interest_rate_bps": 100.0,
+        "agristability_trigger_pct": 85.0,
+        "app_interest_free_limit_cad": 350_000.0,
+        "include_mc": False,
+    }
+    ca_c = client.post("/api/forecast/simulate", json={"geo": "CA", **combo}).json()
+    pr_c = [client.post("/api/forecast/simulate", json={"geo": p, **combo}).json() for p in PROVINCES]
+    for idx in range(5):
+        assert abs(ca_c["shocked_series"][idx]["nci"] - sum(x["shocked_series"][idx]["nci"] for x in pr_c)) < 5.0
+        assert abs(ca_c["shocked_series"][idx]["interest"] - sum(x["shocked_series"][idx]["interest"] for x in pr_c)) < 5.0
+    assert abs(
+        ca_c["fiscal_cost_summary"]["annual_focus"]["total_fpt_fiscal_cost"]
+        - sum(x["fiscal_cost_summary"]["annual_focus"]["total_fpt_fiscal_cost"] for x in pr_c)
+    ) < 5.0
+
+    # 5. Ontario Enterprise Budget ACC APP Toggle (Eligible Corn saves interest; Supply-Managed Dairy blocked!)
+    corn_no_app = client.post(
+        "/api/forecast/enterprise-budgets/stress",
+        json={"enterprise_key": "omafa_grain_corn_conv_2026", "scale_units": 500, "enable_app_interest_free": False},
+    ).json()
+    corn_app = client.post(
+        "/api/forecast/enterprise-budgets/stress",
+        json={
+            "enterprise_key": "omafa_grain_corn_conv_2026",
+            "scale_units": 500,
+            "enable_app_interest_free": True,
+            "app_limit_cad": 350_000.0,
+            "app_baseline_limit_cad": 100_000.0,
+        },
+    ).json()
+    assert corn_app["app_active"] is True
+    assert corn_app["app_whole_farm_savings"] > 5_000.0
+    assert corn_app["summary"]["whole_farm_shocked_net"] > corn_no_app["summary"]["whole_farm_shocked_net"]
+    # 100% line-item reconciliation holds with APP active
+    assert abs(sum(li["shocked_per_unit"] for li in corn_app["line_items"]) - corn_app["summary"]["shocked_total_cost_per_unit"]) < 0.05
+
+    dairy_app = client.post(
+        "/api/forecast/enterprise-budgets/stress",
+        json={"enterprise_key": "odfap_ontario_dairy_2025", "enable_app_interest_free": True, "app_limit_cad": 350_000.0},
+    ).json()
+    assert dairy_app["app_eligible"] is False
+    assert dairy_app["app_active"] is False
+    assert dairy_app["app_whole_farm_savings"] == 0.0

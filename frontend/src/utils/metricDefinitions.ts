@@ -92,6 +92,24 @@ export const INCOME_AND_CORE_MEASURES: Record<string, MetricDefinition> = {
     what: 'Annual cash outlays required to produce crops and livestock—covering feed, fertilizer, seed, crop protection, fuel, wages, repairs, rent, insurance, and interest on debt—net of rebates, and excluding depreciation and loan principal.',
     why: 'Measures direct cost pressure across the farm sector; dividing Operating Expenses by Farm Cash Receipts shows how many cents of each revenue dollar go straight to input suppliers, lenders, and landlords.',
   },
+  agristability_85: {
+    key: 'agristability_85',
+    title: 'AgriStability 85% Margin Trigger',
+    shortLabel: 'AgriStability 85%',
+    formula: 'min(Comp Rate × max(0, 85% × Olympic RM − Margin), 70% × Margin Decline, Cap)',
+    source: 'AAFC Consolidated Guidelines s. 3.8; CRA RC4060; Mussell & Hedley (2020)',
+    what: 'Restores the AgriStability payment trigger from 70% to 85% of a farm’s 5-year Olympic historical production margin (excluding cannabis, interest, repairs, land rent, and family wages). Annual participation fees scale statutorily at 0.45% of covered margin (+21.4%, from $315 to $382.50 per $100,000 reference margin) unless frozen, and payments coordinate with Ontario RMP/SDRM and Quebec Agri-Québec Plus/ASRA.',
+    why: 'Closes the 15%–30% margin-loss gap where current 70% protection pays $0—delivering its largest shield when fertilizer, fuel, feed, or export tariff shocks compress allowable margins without hitting catastrophic losses.',
+  },
+  app_350k: {
+    key: 'app_350k',
+    title: 'Advance Payments Program (APP) $350,000 Interest-Free Limit',
+    shortLabel: 'APP $350,000 Limit',
+    formula: 'Eligible Advance ≤ min(Limit, 48.5% × Expected Market Value) over 10.5-mo avg term',
+    source: 'AMPA (S.C. 1997, c. 20); Canada Gazette SOR/2023-80, SOR/2025-188, SOR/2026-66',
+    what: 'Expands the federally funded interest-free cash-advance limit per producer from the permanent $100,000 statutory default (or 2026 temporary $250,000 non-canola / $500,000 canola limits) to a permanent $350,000 across eligible crops and livestock. Supply-managed dairy, poultry, eggs, and cannabis are excluded.',
+    why: 'Provides immediate in-year cash-interest relief that scales directly upward when Bank of Canada Prime rises—hedging the exact debt-servicing channel that AgriStability excludes, with zero AgriStability clawback.',
+  },
 };
 
 export const REVENUE_CATEGORY_DEFS: Record<string, MetricDefinition> = {

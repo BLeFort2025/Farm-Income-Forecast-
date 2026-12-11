@@ -165,6 +165,8 @@ def export_simulation_csv(req: ShockRequest) -> StreamingResponse:
             "Baseline_Distress_Pct",
             "Shocked_Distress_Pct",
             "BRM_Offset_CAD",
+            "APP_Interest_Savings_CAD",
+            "AgriStability_Fee_Delta_CAD",
             "COP_PassThrough_CAD",
             "Interest_Impact_CAD",
         ]
@@ -191,6 +193,8 @@ def export_simulation_csv(req: ShockRequest) -> StreamingResponse:
                 b["distress_pct"],
                 s["distress_pct"],
                 a["brm_offset_delta"],
+                a.get("app_interest_savings_delta", 0.0),
+                a.get("agristability_fee_delta", 0.0),
                 a["cop_passthrough_delta"],
                 a["interest_cost_delta"],
             ]

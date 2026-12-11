@@ -858,12 +858,12 @@ JORGENSON_PARAMS: dict[str, float] = {
 BRM_PARAMS: dict[str, Any] = {
     "agristability_comp_rate": 0.80,
     "ontario_rmp_annual_cap_cad": 250_000_000.0,
-    "allowable_expense_share": 0.78,  # Interest, rent & repairs excluded from AgriStability allowable margin
+    "allowable_expense_share": 0.6895,  # Audited 2025 CA CRA RC4060 allowable share of non-interest OpEx (line-specific map below)
     "timing_split": {
-        # Real-world tax-filing lag: bulk of AgriStability arrives in Year t+1
-        "shallow": {"w_t": 0.40, "w_t1": 0.60},
-        "moderate": {"w_t": 0.45, "w_t1": 0.55},
-        "severe": {"w_t": 0.55, "w_t1": 0.45},
+        # Empirical AAFC 2016–2021 + 2025/26 75% interim cash lag for standalone AgriStability
+        "shallow": {"w_t": 0.08, "w_t1": 0.78, "w_t2": 0.14},
+        "moderate": {"w_t": 0.10, "w_t1": 0.76, "w_t2": 0.14},
+        "severe": {"w_t": 0.12, "w_t1": 0.74, "w_t2": 0.14},
     },
     "regime_betas": {
         "Canada": {"shallow": 0.065, "moderate": 0.125, "severe": 0.185},
@@ -883,6 +883,242 @@ BRM_PARAMS: dict[str, Any] = {
         "Other Crops": {"CA": 1.00, "ON": 1.00},
         "Other Livestock": {"CA": 0.90, "ON": 0.90},
     },
+}
+
+# ==============================================================================
+# BRM POLICY REFORM REGISTRY A: AGRISTABILITY 85% TRIGGER & STATUTORY CALIBRATION
+# Sources: AAFC Consolidated Program Guidelines s. 3.8 (WTO 0.70*D cap); CRA RC4060 & AFSC TIC-03 (Apr 2026);
+# Mussell & Hedley (Nov 2020, OMAFRA microdata, No-RML isolated); AAFC 2022 Eval & June 2026 DM Briefing;
+# Agricorp FY 2024-25 & 2025-26 Audited FS; FADQ 2023-26 Annual Reports; SCIC 2025-26 AR; AFSC 2025-26 AR;
+# StatCan 32-10-0049-01 / 32-10-0102-01 / 32-10-0106-01 / 32-10-0136-01.
+# ==============================================================================
+AGRISTABILITY_CALIBRATION: dict[str, Any] = {
+    "statutory": {
+        "baseline_trigger_pct": 70.0,
+        "baseline_comp_rate_pct": 80.0,     # Sustainable CAP permanent statutory rate (2025 temp 90%)
+        "baseline_cap_cad": 3_000_000.0,    # Permanent $3M cap (2025 temp $6M; Jul 2026 FPT AIP for 2028)
+        "wto_decline_cap_ratio": 0.70,      # AAFC s. 3.8: benefit <= 0.70 * (R - M); binds at 67.5% loss under 85%/90%
+        "fee_rate_on_covered_margin": 0.0045,  # GF1 Handbook s. 3.2 p. 8: 0.45% * coverage% * CRM ($315 -> $382.50/$100k, +21.43%)
+        "acs_fee_per_farm_cad": 55.0,
+        "min_payment_threshold_cad": 250.0,
+        "fed_cost_share": 0.60,
+        "prov_cost_share": 0.40,
+        "cap_6m_payout_lift_bound": 0.045,  # Empirical bound reconciling 2025 $182M FPT (90%+$6M) vs pure 1.125x rate jump
+        "cannabis_ineligible": True,
+        "agriinsurance_allowable_income": True,
+        "alberta_spe_list_b_non_allowable": True,  # CRA Code 495: zero CI offset on pure price/tariff/input shocks
+    },
+    # Exact 25-line CRA RC4060 allowability map for canonical StatCan 32-10-0049-01 operating_expenses
+    "opex_allowability_rc4060": {
+        "Fertilizer & Lime": 1.0,
+        "Pesticides": 1.0,
+        "Commercial Seed": 1.0,
+        "Twine, Wire & Containers": 1.0,
+        "Commercial Feed": 1.0,
+        "Livestock Purchases": 1.0,
+        "Vet & Breeding Fees": 1.0,
+        "Machinery Fuel": 1.0,
+        "Heating Fuel": 1.0,
+        "Electricity": 1.0,
+        "Crop & Hail Insurance": 1.0,
+        "Irrigation": 1.0,
+        "Cash Wages & Room/Board": "arms_length_wage",  # CRA Line 9815 allowable; Line 9816 non-arm's-length excluded
+        "Interest on Debt": 0.0,                        # CRA Line 9890 non-allowable (zero direct offset to rate shocks!)
+        "Machinery Repairs": 0.0,
+        "Building & Fence Repairs": 0.0,
+        "Custom Work": 0.0,
+        "Cash Land Rent": 0.0,
+        "Share Rent": 0.0,                              # Verified non-allowable ($414.6M CA / $82.1M ON in 2025)
+        "Property Taxes": 0.0,
+        "Business Insurance": 0.0,
+        "Legal & Accounting": 0.0,
+        "Telephone & Telecom": 0.0,
+        "Stabilization Premiums": 0.0,
+        "Other Operating Expenses": 0.0,
+    },
+    # 2023 >=$25k aligned FFS (32-10-0102-01) / ATDP (32-10-0136-01) arm's-length wage shares.
+    # Employer CPP/QPP, EI & WCB cancel out symmetrically; FFS narrow household-family scope makes these strict upper bounds.
+    "arms_length_wage_shares_prov": {
+        "CA": 0.673, "ON": 0.761, "QC": 0.721, "BC": 0.820,
+        "MB": 0.548, "AB": 0.499, "SK": 0.433,
+        "NB": 0.754, "NS": 0.754, "PE": 0.754, "NL": 0.754,
+    },
+    "arms_length_wage_shares_on_ft": {
+        "Greenhouse & Nursery": 0.912,
+        "Vegetables & Melons": 0.842,
+        "Fruit & Tree Nuts": 0.802,
+        "Potatoes": 0.779,
+        "Poultry & Eggs": 0.683,
+        "Hogs & Pigs": 0.681,
+        "Oilseed & Grain": 0.466,
+        "Dairy": 0.413,
+        "Beef Cattle & Feedlots": 0.303,
+        "Other Crops": 0.761,
+        "Other Livestock": 0.500,
+    },
+    # Calibrated fat-tailed Student-t(df, scale) cross-sectional farm margin ratio (M_i / R_i) around aggregate mu:
+    # Pinned strictly to Prompt A's two empirical normal-year moments:
+    #   (1) P(m < 0.70 | mu=1.0) = 11.0% (QC 8.9%-10.3%, AAFC/MB 12.3%-12.5%)
+    #   (2) E[p(m; 0.85, 0.80)] / E[p(m; 0.70, 0.80)] = 1.822x (Mussell & Hedley ON 3-yr weighted mean)
+    "margin_dispersion": {
+        "student_t_df": 2.42,
+        "student_t_scale": 0.1828,
+        "normal_trigger_rate_70": 0.110,
+        "normal_trigger_rate_85": 0.242,
+        "normal_ratio_85_to_70_exact": 1.822,
+    },
+    # Enrolled share of provincial eligible production margin (anchored to Agricorp $2.4B ON CRM, SCIC 52% SK,
+    # AFSC 70% AB rev / ~66% margin, FADQ 13,378 farms / $4.17B QC CRM -> +$2.8M fee check, AAFC 62% national rev share)
+    "provincial_enrolled_margin_share": {
+        "ON": 0.227,  # Agricorp 2023 verified $2.40B CRM / $10.59B ON ProdMargin (lower due to decoupled RMP + SM)
+        "QC": 0.650,  # FADQ 13,378 farms (~$4.17B CRM; +$2.8M fee delta check matches Prompt A)
+        "SK": 0.520,  # SCIC 2023-25 verified 52% coverage (~$5.57B CRM)
+        "AB": 0.660,  # AFSC 2025-26 verified 70% FCR coverage
+        "MB": 0.580,  # AAFC-delivered MB strong grain/hog enrollment
+        "BC": 0.540,  # Tree fruit, greenhouse & berry participation
+        "PE": 0.550,  # Potato-centric participation
+        "NB": 0.480,
+        "NS": 0.480,
+        "NL": 0.350,
+    },
+    # Dynamic re-enrollment sensitivity bounds (Prompt A: zero invented point elasticity)
+    "reenrollment_scenarios": {
+        "static": {"rel_lift_non_qc": 0.00, "rel_lift_qc": 0.00, "max_rev_share": 0.75, "label": "Static Enrollment (0%)"},
+        "short_run": {"rel_lift_non_qc": 0.06, "rel_lift_qc": 0.00, "max_rev_share": 0.75, "label": "Short-Run Rebound (+6%, 2025 AAFC)"},
+        "structural_upper": {"rel_lift_non_qc": 0.15, "rel_lift_qc": 0.02, "max_rev_share": 0.75, "label": "Multi-Year Upper (+15%, 75% Cap)"},
+    },
+    # Verified Mussell & Hedley (Nov 2020, ON administrative microdata, No-RML isolated) sector 70%->85% multipliers
+    "sector_profiles": {
+        "Oilseed & Grain": {"normal_mult_85": 2.77, "rm_to_sales": 0.6772, "shock_floor_mult": 1.45, "enrollment_rel": 1.05, "df_sector": 4.2},
+        "Hogs & Pigs": {"normal_mult_85": 2.18, "rm_to_sales": 0.2721, "shock_floor_mult": 1.25, "enrollment_rel": 1.35, "df_sector": 3.1},
+        "Greenhouse & Nursery": {"normal_mult_85": 1.79, "rm_to_sales": 0.3659, "shock_floor_mult": 1.30, "enrollment_rel": 1.35, "df_sector": 2.38},
+        "Fruit & Tree Nuts": {"normal_mult_85": 1.75, "rm_to_sales": 0.3951, "shock_floor_mult": 1.30, "enrollment_rel": 1.25, "df_sector": 2.32},
+        "Vegetables & Melons": {"normal_mult_85": 1.75, "rm_to_sales": 0.4476, "shock_floor_mult": 1.35, "enrollment_rel": 1.25, "df_sector": 2.32},
+        "Potatoes": {"normal_mult_85": 1.75, "rm_to_sales": 0.4476, "shock_floor_mult": 1.35, "enrollment_rel": 1.25, "df_sector": 2.32},
+        "Beef Cattle & Feedlots": {"normal_mult_85": 1.42, "rm_to_sales": 0.2210, "shock_floor_mult": 1.21, "enrollment_rel": 0.72, "df_sector": 1.92},
+        "Dairy": {"normal_mult_85": 1.82, "rm_to_sales": 0.5912, "shock_floor_mult": 1.21, "enrollment_rel": 0.12, "df_sector": 2.42},
+        "Poultry & Eggs": {"normal_mult_85": 1.82, "rm_to_sales": 0.3533, "shock_floor_mult": 1.21, "enrollment_rel": 0.28, "df_sector": 2.42},
+        "Other Crops": {"normal_mult_85": 1.82, "rm_to_sales": 0.4500, "shock_floor_mult": 1.35, "enrollment_rel": 0.90, "df_sector": 2.42},
+        "Other Livestock": {"normal_mult_85": 1.60, "rm_to_sales": 0.2800, "shock_floor_mult": 1.25, "enrollment_rel": 0.85, "df_sector": 2.15},
+    },
+    # Provincial cash-disbursement timing kernel (AAFC 2022 Eval + agency processing speed order: FADQ > Agricorp/AAFC > SCIC)
+    "cash_timing_kernel_by_prov": {
+        "QC": (0.12, 0.82, 0.06),  # FADQ 99% processed by Mar 31
+        "ON": (0.10, 0.78, 0.12),  # Agricorp 92-96% by Mar 31 + targeted 75% interim
+        "MB": (0.10, 0.78, 0.12),  # AAFC 84-91% by Mar 31
+        "NB": (0.10, 0.78, 0.12),
+        "NS": (0.10, 0.78, 0.12),
+        "NL": (0.10, 0.78, 0.12),
+        "BC": (0.08, 0.78, 0.14),
+        "PE": (0.08, 0.78, 0.14),
+        "AB": (0.08, 0.76, 0.16),
+        "SK": (0.06, 0.64, 0.30),  # SCIC 39-66% by Mar 31 (auditable FY25-26 Indemnities Payable lag)
+    },
+    # Ontario RMP / SDRM Coordination (Agricorp FY 2024-25 & 2025-26 Audited FS; ON Budget 2025/2026; OFA)
+    "ontario_rmp_sdrm": {
+        "cap_by_year_cad": {2025: 180_000_000.0, 2026: 210_000_000.0, 2027: 250_000_000.0},
+        "default_cap_2027_plus_cad": 250_000_000.0,
+        "sdrm_share_of_envelope": 0.23,                 # Statutory 23% Edible Horticulture SDRM
+        "audited_prov_share_offset_ratio": 0.350,       # 2-yr avg of FY24-25 & FY25-26 Agricorp FS (32.1%-38.1%)
+        "rmp_eligible_sectors": {
+            "soybeans", "corn", "canola", "wheat_ex_durum", "durum_wheat",
+            "oats", "barley", "dry_peas", "lentils", "cattle", "hogs", "other_livestock",
+        },
+        "sdrm_eligible_sectors": {"field_vegetables", "potatoes", "fresh_fruit"},
+        "rmp_eligible_farm_types": {"Oilseed & Grain", "Beef Cattle & Feedlots", "Hogs & Pigs", "Other Livestock"},
+        "sdrm_eligible_farm_types": {"Vegetables & Melons", "Potatoes", "Fruit & Tree Nuts"},
+        # Strictly INELIGIBLE: floriculture_nursery, greenhouse_vegetables, dairy, poultry_eggs, cannabis!
+        "timing_split_rmp": (0.55, 0.45),  # Faster pre-harvest/post-harvest RMP cash disbursements vs AgriStability
+    },
+    # Quebec Agri-Québec Plus (AQP) & ASRA Coordination (FADQ 2023-26 Annual Reports)
+    "quebec_coordination": {
+        "aqp_displaced_at_85_pct": 1.00,          # 100% of provincial AQP ($6.1M-$25.5M/yr) displaced at national 85% trigger
+        "aqp_cap_cad": 50_000.0,                  # Above $50k net benefit cap, national 85% delivers net new QC producer cash
+        "asra_gov_share": 2.0 / 3.0,              # 2/3 provincial / 1/3 producer; ASRA offsets min(2/3 GovASRA, 100% AGS)
+        "asra_eligible_sectors": {"hogs", "cattle", "other_livestock", "corn", "soybeans", "wheat_ex_durum", "barley", "oats", "canola"},
+        "asra_eligible_farm_types": {"Hogs & Pigs", "Beef Cattle & Feedlots", "Other Livestock", "Oilseed & Grain"},
+    },
+}
+
+# ==============================================================================
+# BRM POLICY REFORM REGISTRY B: ADVANCE PAYMENTS PROGRAM (APP) $350,000 CALIBRATION
+# Sources: AMPA (S.C. 1997, c. 20) ss. 9, 10, 12, 19(2), 20; AMPR (SOR/99-295); Canada Gazette Part II
+# RIAS (SOR/2023-80, SOR/2024-53, SOR/2025-90, SOR/2025-188, SOR/2026-66); ACC Ontario 2026-27 PDF
+# (p. 17-20: $675 flat fee, Prime IB, livestock RM exclusion); CCGA ($500 flat, Prime - 0.25%);
+# PGQ (0.30%, Prime - 0.25%, 7% deposit); StatCan 32-10-0051-01 / 32-10-0056-01 / 32-10-0136-01.
+# ==============================================================================
+APP_CALIBRATION: dict[str, Any] = {
+    "statutory": {
+        "ampa_default_if_limit_cad": 100_000.0,     # Permanent AMPA s. 9(1) statutory default (2027+ counterfactual)
+        "temp_2026_non_canola_if_limit_cad": 250_000.0,  # SOR/2026-66
+        "temp_2026_canola_if_limit_cad": 500_000.0,      # SOR/2025-188
+        "overall_advance_cap_cad": 1_000_000.0,     # AMPA s. 20 permanent overall cap
+        "max_advance_price_ratio": 0.50,            # AMPA s. 19(2) statutory 50% of expected market price
+        "admin_percentage_floor": 0.03,             # AMPR s. 3 (3% AP at CCGA/ACC/MLCA -> 48.5% effective advance ceiling)
+        "effective_advance_rate_ratio": 0.485,      # 0.50 * (1 - 0.03)
+        "duration_months": 10.5,                    # Tightly inverted 10.2-10.8 mo from SOR/2025-90 & SOR/2026-66
+        "duration_years": 10.5 / 12.0,              # 0.875 yr
+        "net_default_rate": 0.0048,                 # 0.96% historical default * 50% unrecovered (SOR/2025-90/188, SOR/2026-66)
+        "aafc_wholesale_spread_bps": -115.0,        # Weighted midpoint of Prime - 95 bps (ACC/small) to Prime - 141 bps (CCGA)
+        "commercial_line_spread_bps": 100.0,        # Midpoint of OMAFA corn2.xlsx (+75 bps) & ACC/CALA (+100-200 bps)
+        "ineligible_sectors": {"dairy", "poultry_eggs", "cannabis"},
+        "ineligible_farm_types": {"Dairy", "Poultry & Eggs"},
+    },
+    # National verified tranche principal above $100k (reconciling SOR/2023-80, SOR/2025-90, SOR/2025-188, SOR/2026-66):
+    # At harmonized 4.45% Prime: L1+L2 = $2.243B -> $75.5M Fed Cost ($64.8M int + $10.8M def) & $82.4M Inframarg Savings!
+    # Against 2026 Temp ($250k NC / $500k Canola): +$433M NC L2 - $120M Canola L3 -> +$10.6M-$13.5M/yr net Fed expansion!
+    "tranche_principals_cad": {
+        "layer1_100k_to_250k_total": 1_620_184_601.0,    # 14,171 midpoint (13,724-14,618) * $114,331 (52.4% cap-bunching)
+        "layer1_canola_share": 0.410,                    # SOR/2026-66: ~6,000 canola / 14,618 combined >$100k
+        "layer2_250k_to_350k_total": 622_832_000.0,      # 7,504 PY 2023 actual (4,950 at $350k = 66.0%) * $83,000 mean
+        "layer2_canola_principal": 190_000_000.0,        # Reconciles SOR/2025-188 $810M total Canola >$100k ($500M L1+$190M L2+$120M L3)
+        "layer3_350k_to_500k_canola": 120_000_000.0,     # SOR/2025-188 upper canola tranche (1,745+ >$250k cohort above $350k)
+        "layer3_350k_to_500k_non_canola": 240_000_000.0, # Only used if user selects universal $500k hypothetical limit
+    },
+    # Two-channel interest-accounting split (Prompt C Sec. 4):
+    # Channel A (~85%): Inframarginal reclassification of existing APP IB -> IF (theta_reclass = 1.00, r = admin_IB, ΔDebt = 0)
+    # Channel B (~15%): Extensive/new APP borrowing (theta_sub in [0.51, 0.75] CA/West, 0.35 ON; r = commercial line)
+    "channel_split": {
+        "inframarginal_reclass_share": 0.85,
+        "extensive_new_borrowing_share": 0.15,
+        "theta_sub_by_prov": {
+            "SK": 0.68, "AB": 0.63, "MB": 0.63, "QC": 0.58,
+            "ON": 0.35, "BC": 0.55, "PE": 0.58, "NB": 0.55, "NS": 0.55, "NL": 0.51,
+        },
+        "theta_sub_bounds_national": (0.51, 0.75),
+    },
+    # Provincial administrator interest-bearing spreads & fee schedules (Prompt B Table 6 + decoded ACC ON PDF p. 20)
+    "admin_terms_by_prov": {
+        "ON": {"admin": "ACC Ontario", "ib_spread_bps": 0.0, "flat_fee_cad": 675.0, "prop_fee_rate": 0.0},
+        "QC": {"admin": "PGQ", "ib_spread_bps": -25.0, "flat_fee_cad": 0.0, "prop_fee_rate": 0.0030, "ib_deposit_release": 0.07},
+        "SK": {"admin": "CCGA", "ib_spread_bps": -25.0, "flat_fee_cad": 500.0, "prop_fee_rate": 0.0},
+        "AB": {"admin": "CCGA / WECAP", "ib_spread_bps": -30.0, "flat_fee_cad": 450.0, "prop_fee_rate": 0.0},
+        "MB": {"admin": "CCGA / MLCAI", "ib_spread_bps": -25.0, "flat_fee_cad": 500.0, "prop_fee_rate": 0.0},
+        "BC": {"admin": "CCGA / ACC", "ib_spread_bps": -20.0, "flat_fee_cad": 500.0, "prop_fee_rate": 0.0},
+        "PE": {"admin": "ACC / Atlantic", "ib_spread_bps": -10.0, "flat_fee_cad": 600.0, "prop_fee_rate": 0.0},
+        "NB": {"admin": "ACC / Atlantic", "ib_spread_bps": -10.0, "flat_fee_cad": 600.0, "prop_fee_rate": 0.0},
+        "NS": {"admin": "ACC / Atlantic", "ib_spread_bps": -10.0, "flat_fee_cad": 600.0, "prop_fee_rate": 0.0},
+        "NL": {"admin": "ACC / Atlantic", "ib_spread_bps": -10.0, "flat_fee_cad": 600.0, "prop_fee_rate": 0.0},
+    },
+    # Prompt C Sec. 2: Livestock APP x AgriStability extensive-margin collateral unlock (2023 AMPA Review Annex A Table 2)
+    # No RM dollar cap on livestock (ACC PDF p. 17: EXCLUDES LIVESTOCK); purely binary AgriStability security gate
+    # where LPI is $0 (Ontario) or marginal, non-binding in QC (ASRA is AMPA Schedule-eligible).
+    "livestock_collateral_link": {
+        "livestock_share_of_prov_app": {
+            "ON": 0.199, "AB": 0.117, "SK": 0.037, "MB": 0.075, "QC": 0.114,
+            "BC": 0.199, "NB": 0.080, "NS": 0.100, "PE": 0.050, "NL": 0.050,
+        },
+        "non_asra_non_lpi_gate_weight": {
+            "ON": 0.85,  # $0 LPI, no ASRA, ON RMP non-AMPA -> hard binary AgriStability gate for ON beef/sheep!
+            "BC": 0.70, "MB": 0.55, "SK": 0.45, "AB": 0.35,  # AB has $14.9M/yr LPI (74% of CA LPI)
+            "QC": 0.05,  # ASRA substitutes directly on AMPA Schedule
+            "NB": 0.75, "NS": 0.75, "PE": 0.75, "NL": 0.75,
+        },
+        "beef_baseline_enrollment": 0.34,
+        "hog_baseline_enrollment": 0.75,
+    },
+    # Behavioral working-capital intensive elasticity under spring input cost spikes (Prompt B Table 7: +0.24 lower bound)
+    "working_capital_input_elasticity": 0.24,
 }
 
 # FFSC / FCC Solvency & Financial Distress Logit Parameters (anchored to FFSC benchmarks)
