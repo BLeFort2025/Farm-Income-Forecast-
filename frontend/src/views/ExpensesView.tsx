@@ -2,11 +2,13 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Download, Sprout } from 'lucide-react';
 import { EChart } from '../components/EChart';
 import { KpiCard } from '../components/KpiCard';
+import { MetricExplainer } from '../components/MetricExplainer';
 import { ExpenseDeepDivePanel } from '../components/ExpenseDeepDivePanel';
 import { OmafaSubCommodityPanel } from '../components/OmafaSubCommodityPanel';
 import { DollarBasis, SectorProfile } from '../types/api';
 import { apiGet, exportCsvUrl } from '../utils/api';
 import { formatCount, formatCurrency, formatPercent, OFA_COLORS } from '../utils/format';
+import { INCOME_AND_CORE_MEASURES } from '../utils/metricDefinitions';
 
 interface ExpensesViewProps {
   geo: string;
@@ -532,6 +534,8 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({ geo, geoName, year, 
         <KpiCard label="Depreciation (Buildings & Machinery)" value={dep?.current} yoyDiff={dep?.current != null && dep?.prior != null ? dep.current - dep.prior : null} subtitle={`Machinery: ${formatCurrency(s['Depreciation on machinery']?.current)}`} invertColors accent="tulip" />
         <KpiCard label="Expense Burden (% of Cash Receipts)" value={centsPerDollar} unit="percent" subtitle="Cents spent per $1 of FCR" accent="neutral" />
       </div>
+
+      <MetricExplainer definition={INCOME_AND_CORE_MEASURES.opex} compact />
 
       {/* FEATURED: 55-Year Individual Expense Time-Series Analyzer for All Agriculture! */}
       <ExpenseDeepDivePanel

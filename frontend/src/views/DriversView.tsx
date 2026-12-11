@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Search } from 'lucide-react';
 import { EChart } from '../components/EChart';
+import { MetricExplainer } from '../components/MetricExplainer';
 import { DollarBasis, SectorProfile } from '../types/api';
 import { apiGet } from '../utils/api';
 import { formatCurrency, formatPercent, OFA_COLORS } from '../utils/format';
+import { INCOME_AND_CORE_MEASURES } from '../utils/metricDefinitions';
 
 interface DriversViewProps {
   geo: string;
@@ -229,6 +231,13 @@ export const DriversView: React.FC<DriversViewProps> = ({ geo, geoName, year, ba
             </select>
           </div>
         </div>
+
+        <MetricExplainer
+          definition={isSectorMode ? INCOME_AND_CORE_MEASURES.noi : INCOME_AND_CORE_MEASURES[measure]}
+          showIncomeComparison={!isSectorMode}
+          activeIncomeKey={measure}
+          onSelectIncomeKey={!isSectorMode ? (k) => setMeasure(k) : undefined}
+        />
 
         <div className="grid grid-cols-1 md:grid-cols-4 gap-3 pt-2 border-t border-[#EDE6DE]">
           <div className="rounded-lg bg-[#FAF8F5] p-3.5 border border-[#EDE6DE]">

@@ -145,15 +145,15 @@ export const MeasureGuideView: React.FC<MeasureGuideViewProps> = ({ meta, geo, y
         <div className="lg:col-span-5 bg-[#EDE6DE]/60 rounded-xl border border-[#E2DBD2] p-5 space-y-3">
           <div className="flex items-center gap-2 text-xs font-display font-bold uppercase tracking-wider text-[#334B58]">
             <Layers className="w-4 h-4 text-[#D7182A]" />
-            Phase 2 Architecture Readiness
+            Phase 2 Forecasting Engine (Live)
           </div>
           <h3 className="font-display font-extrabold text-base text-[#1A242B]">
-            Canada & Ontario Farm Income Forecasts (Next Phase)
+            Canada &amp; Ontario 5-Year &amp; 10-Year Forecasts
           </h3>
           <p className="text-xs text-[#334B58] leading-relaxed">
-            This Phase 1 DuckDB database and FastAPI backend already ingest and normalize the high-frequency leading
-            indicators required for Phase 2 forecasting and scenario modeling—without prematurely mixing projections into
-            verified historical accounts:
+            High-frequency leading indicators feed the interactive <strong>Forecast &amp; Shocks</strong> tab—projecting
+            2026–2035 Net Cash Income, Realized Net Income, and Total Net Income with real-time interest rate, input,
+            commodity price, FX, and bilateral tariff simulations while keeping historical accounts strictly verified:
           </p>
           <ul className="space-y-1.5 text-xs text-[#1A242B]">
             <li className="flex items-center gap-2">

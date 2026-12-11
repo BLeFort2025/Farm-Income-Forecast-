@@ -2,9 +2,11 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Download, ArrowRight } from 'lucide-react';
 import { EChart } from '../components/EChart';
 import { KpiCard } from '../components/KpiCard';
+import { MetricExplainer } from '../components/MetricExplainer';
 import { DollarBasis, NavTab, SectorProfile } from '../types/api';
 import { apiGet, exportCsvUrl } from '../utils/api';
 import { formatCount, formatCurrency, formatPercent, OFA_COLORS } from '../utils/format';
+import { INCOME_AND_CORE_MEASURES } from '../utils/metricDefinitions';
 
 interface OverviewViewProps {
   geo: string;
@@ -470,6 +472,8 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           />
         </div>
 
+        <MetricExplainer definition={INCOME_AND_CORE_MEASURES.noi} compact />
+
         {/* Sector Waterfall */}
         <div className="bg-white rounded-xl border border-[#E2DBD2] p-5">
           <h3 className="font-display font-bold text-base text-[#1A242B]">
@@ -599,6 +603,13 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         <KpiCard label="Net Value Added (NVA)" value={k.nva.current} yoyDiff={k.nva.yoy_diff} yoyPct={k.nva.yoy_pct} vs5YrPct={k.nva.vs_5yr_pct} accent="tulip" active={trendMetric === 'nva'} onClick={() => setTrendMetric('nva')} />
         <KpiCard label="Cash Operating Margin" value={k.operating_margin.current} unit="percent" yoyDiff={k.operating_margin.yoy_diff} subtitle={`OpEx ratio: ${formatPercent(k.expense_ratio.current)}`} accent="neutral" active={trendMetric === 'operating_margin'} onClick={() => setTrendMetric('operating_margin')} />
       </div>
+
+      <MetricExplainer
+        definition={INCOME_AND_CORE_MEASURES[trendMetric]}
+        showIncomeComparison
+        activeIncomeKey={trendMetric}
+        onSelectIncomeKey={(mk) => setTrendMetric(mk)}
+      />
 
       <div className="bg-white rounded-xl border border-[#E2DBD2] p-5">
         <div className="flex flex-wrap items-baseline justify-between gap-2 mb-2">

@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Download, Search, X, TrendingUp } from 'lucide-react';
 import { EChart } from '../components/EChart';
+import { MetricExplainer } from '../components/MetricExplainer';
 import { DollarBasis, SectorProfile } from '../types/api';
 import { apiGet, exportCsvUrl } from '../utils/api';
 import { formatCurrency, formatPercent, OFA_COLORS, statcanStatusLabel } from '../utils/format';
+import { REVENUE_CATEGORY_DEFS } from '../utils/metricDefinitions';
 
 interface CommoditiesViewProps {
   geo: string;
@@ -332,6 +334,8 @@ export const CommoditiesView: React.FC<CommoditiesViewProps> = ({ geo, geoName, 
           </a>
         </div>
       </div>
+
+      <MetricExplainer definition={REVENUE_CATEGORY_DEFS[category] || REVENUE_CATEGORY_DEFS.all} compact />
 
       {/* Charts Row: Top Ranked Commodities + Provincial Mix */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">

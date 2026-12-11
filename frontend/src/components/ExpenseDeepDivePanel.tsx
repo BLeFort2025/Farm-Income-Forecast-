@@ -1,7 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { SlidersHorizontal, Table as TableIcon } from 'lucide-react';
 import { EChart } from './EChart';
+import { MetricExplainer } from './MetricExplainer';
 import { formatCurrency, formatPercent, OFA_COLORS } from '../utils/format';
+import { getExpenseDefinition } from '../utils/metricDefinitions';
 
 export interface ExpenseYearPoint {
   year: number;
@@ -357,6 +359,9 @@ export const ExpenseDeepDivePanel: React.FC<ExpenseDeepDivePanelProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Live Contextual Definition of Selected Individual Expense */}
+      <MetricExplainer definition={getExpenseDefinition(selectedExpense)} compact />
 
       {/* Indexed Mode Controls (Base Year + Compare 2nd Expense + Revenue & FIPI Price Overlays) */}
       {(viewMode === 'indexed' || viewMode === 'dollars') && (

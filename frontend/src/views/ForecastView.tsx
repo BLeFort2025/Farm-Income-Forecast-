@@ -19,8 +19,10 @@ import { DollarBasis } from '../types/api';
 import { apiGet, apiPostJson } from '../utils/api';
 import { EChart } from '../components/EChart';
 import { KpiCard } from '../components/KpiCard';
+import { MetricExplainer } from '../components/MetricExplainer';
 import { OntarioEnterpriseStressPanel } from '../components/OntarioEnterpriseStressPanel';
 import { formatCurrency, formatPercent, OFA_COLORS } from '../utils/format';
+import { INCOME_AND_CORE_MEASURES } from '../utils/metricDefinitions';
 
 interface Props {
   geo: string;
@@ -1559,6 +1561,15 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
                   </button>
                 ))}
               </div>
+            </div>
+            <div className="mb-3">
+              <MetricExplainer
+                definition={INCOME_AND_CORE_MEASURES[measure]}
+                showIncomeComparison={measure === 'nci' || measure === 'rni' || measure === 'tni'}
+                activeIncomeKey={measure}
+                onSelectIncomeKey={(mk) => setMeasure(mk)}
+                compact
+              />
             </div>
             <EChart option={trajectoryOption} height={340} />
           </div>
