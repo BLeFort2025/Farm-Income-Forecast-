@@ -9,6 +9,7 @@ interface KpiCardProps {
   yoyPct?: number | null;
   vs5YrPct?: number | null;
   subtitle?: string;
+  badge?: { text: string; tone: 'bluewood' | 'tulip' | 'crimson' };
   accent?: 'crimson' | 'bluewood' | 'tulip' | 'neutral';
   invertColors?: boolean;
   onClick?: () => void;
@@ -23,6 +24,7 @@ export const KpiCard: React.FC<KpiCardProps> = ({
   yoyPct,
   vs5YrPct,
   subtitle,
+  badge,
   accent = 'neutral',
   invertColors = false,
   onClick,
@@ -60,8 +62,23 @@ export const KpiCard: React.FC<KpiCardProps> = ({
         onClick ? 'cursor-pointer hover:border-[#334B58] hover:shadow-sm' : ''
       } ${active ? 'ring-2 ring-[#D7182A]/25 border-[#D7182A]' : ''}`}
     >
-      <div className="text-[11px] font-display font-semibold uppercase tracking-wider text-[#5B6B76] leading-tight">
-        {label}
+      <div className="flex items-center justify-between gap-2">
+        <div className="text-[11px] font-display font-semibold uppercase tracking-wider text-[#5B6B76] leading-tight">
+          {label}
+        </div>
+        {badge && (
+          <span
+            className={`shrink-0 px-2 py-0.5 rounded-full text-[10px] font-display font-bold uppercase tracking-wide ${
+              badge.tone === 'crimson'
+                ? 'bg-[#D7182A]/12 text-[#D7182A]'
+                : badge.tone === 'tulip'
+                ? 'bg-[#ECA842]/25 text-[#7A4B00]'
+                : 'bg-[#334B58]/12 text-[#334B58]'
+            }`}
+          >
+            {badge.text}
+          </span>
+        )}
       </div>
       <div className="mt-1.5 text-2xl font-display font-extrabold text-[#1A242B] tabular-nums tracking-tight">
         {formattedVal}

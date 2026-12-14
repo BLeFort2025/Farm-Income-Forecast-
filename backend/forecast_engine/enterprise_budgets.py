@@ -32,7 +32,6 @@ from pydantic import BaseModel, Field
 from backend.db import query_dicts
 from backend.forecast_engine.parameters import (
     APP_CALIBRATION,
-    EMPIRICAL_RATE_PASSTHROUGH_RAMP,
     OMAFA_ASABE_CUSTOM_WORK_SHARES,
     OMAFA_CORN_DRYING_MODES,
 )
@@ -961,7 +960,7 @@ def stress_test_enterprise_budget(
     on_yr1_pt = (
         float(live_ontario_yr1_passthrough)
         if (live_ontario_yr1_passthrough is not None and 0.05 < float(live_ontario_yr1_passthrough) <= 1.0)
-        else EMPIRICAL_RATE_PASSTHROUGH_RAMP[0]
+        else 0.452  # Live Ontario LOOCV-Ridge 2F ARDL Yr-1 fallback (b2 + b3)
     )
     r_new_term_pct = max(0.5, r0_term_pct + (req.shock_interest_bps / 100.0) * on_yr1_pt)
     n_term_int = b_term_int * (r_new_term_pct / r0_term_pct)

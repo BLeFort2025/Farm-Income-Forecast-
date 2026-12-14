@@ -1898,12 +1898,14 @@ def _load_productivity_anchors(con: duckdb.DuckDBPyConnection) -> int:
             FROM {_csv_src(klems_csv)}
             WHERE "North American Industry Classification System (NAICS)" = 'Crop and animal production'
               AND "Multifactor productivity and related variables" IN (
+                  'Gross output',
                   'Real gross output',
                   'Real gross domestic product (GDP)',
                   'Multifactor productivity based on gross output',
                   'Cost of intermediate inputs',
-                  'Gross output price',
-                  'Intermediate input price'
+                  'Intermediate inputs',
+                  'Labour compensation',
+                  'Hours worked'
               )
               AND TRY_CAST("VALUE" AS DOUBLE) IS NOT NULL
             """

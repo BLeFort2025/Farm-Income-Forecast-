@@ -39,6 +39,7 @@ interface ShockParamsState {
   anchor_mode: 'prospective_2026' | 'historical_2025_counterfactual';
   shock_start_offset: 0 | 1;
   interest_rate_bps: number;
+  bond_5y_bps: number | null;
   fertilizer_pct: number;
   fuel_pct: number;
   heating_fuel_pct: number;
@@ -79,6 +80,7 @@ const DEFAULT_SHOCKS: ShockParamsState = {
   anchor_mode: 'prospective_2026',
   shock_start_offset: 1,
   interest_rate_bps: 0,
+  bond_5y_bps: null,
   fertilizer_pct: 0,
   fuel_pct: 0,
   heating_fuel_pct: 0,
@@ -618,15 +620,15 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
   }, [data]);
 
   // =========================================================================
-  // CHART 3: Solvency (DSCR) & Financial Distress Trajectory
+  // CHART 3: Deterministic FFSC Solvency (DSCR) & Empirical P(DSCR < 1.10x)
   // =========================================================================
   const solvencyOption = useMemo<echarts.EChartsCoreOption>(() => {
     if (!data?.baseline_series?.length) return {};
     const yrs = data.baseline_series.map((r: any) => String(r.year));
     const dscrBase = data.baseline_series.map((r: any) => r.dscr);
     const dscrShock = data.shocked_series.map((r: any) => r.dscr);
-    const distBase = data.baseline_series.map((r: any) => r.distress_pct);
-    const distShock = data.shocked_series.map((r: any) => r.distress_pct);
+    const probBase = data.baseline_series.map((r: any) => r.prob_dscr_below_110_pct ?? r.distress_pct);
+    const probShock = data.shocked_series.map((r: any) => r.prob_dscr_below_110_pct ?? r.distress_pct);
     const isZero = Boolean(data.is_zero_shock);
 
     return {
@@ -636,18 +638,31 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
         borderColor: '#E2DBD2',
         formatter: (items: any[]) => {
           if (!items?.length) return '';
+          const idx = items[0].dataIndex;
           const yr = items[0].axisValue;
+          const rowActive = (isZero ? data.baseline_series : data.shocked_series)?.[idx];
           const lines = items.map((it) => {
             const v = Number(it.value);
-            const isPct = String(it.seriesName).includes('Distress');
-            const fmt = Number.isFinite(v) ? (isPct ? `${v.toFixed(1)}%` : `${v.toFixed(2)}x`) : '—';
+            const isPct = String(it.seriesName).includes('P(<1.10');
+            const fmt = Number.isFinite(v) ? (isPct ? `${v.toFixed(1).replace(/\.0$/, '')}%` : `${v.toFixed(2)}x`) : '—';
             return `${it.marker}${it.seriesName}: <strong>${fmt}</strong>`;
           });
+          if (rowActive) {
+            lines.push(
+              `<div style="margin-top:4px;padding-top:4px;border-top:1px solid #EDE6DE;font-size:11px;color:#334B58">FFSC Zone: <strong>${
+                rowActive.solvency_zone || '—'
+              }</strong> · DAR: <strong>${Number(rowActive.dar_pct || 0).toFixed(1)}%</strong> · FSF: <strong>${Number(
+                rowActive.fsf_pct || 0
+              ).toFixed(1)}%</strong>${
+                rowActive.debt_to_nci != null ? ` · Debt/NCI: <strong>${Number(rowActive.debt_to_nci).toFixed(1)}x</strong>` : ''
+              }</div>`
+            );
+          }
           return `<strong>${yr}</strong><br/>${lines.join('<br/>')}`;
         },
       },
       legend: { bottom: 2, itemGap: 10, textStyle: { fontSize: 10, color: '#334B58' } },
-      grid: { top: 26, left: 52, right: 54, bottom: 68 },
+      grid: { top: 26, left: 52, right: 58, bottom: 68 },
       xAxis: {
         type: 'category',
         data: yrs,
@@ -663,9 +678,9 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
         },
         {
           type: 'value',
-          name: 'Distress %',
+          name: 'P(DSCR < 1.1x)',
           min: 0,
-          max: (val: { max: number }) => Math.max(25, Math.ceil(val.max / 10) * 10),
+          max: (val: { max: number }) => Math.min(100, Math.max(25, Math.ceil(val.max / 10) * 10)),
           nameTextStyle: { color: OFA_COLORS.crimson, fontSize: 10 },
           axisLabel: { color: OFA_COLORS.crimson, fontSize: 11, formatter: (v: number) => `${v}%` },
           splitLine: { show: false },
@@ -708,23 +723,23 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
             ]
           : []),
         {
-          name: 'Baseline Distress %',
+          name: 'Baseline P(<1.10x)',
           type: 'line',
           yAxisIndex: 1,
           lineStyle: { color: '#64748B', width: 2, type: 'dashed' },
           itemStyle: { color: '#64748B' },
-          data: distBase,
+          data: probBase,
         },
         ...(!isZero
           ? [
               {
-                name: 'Shocked Distress %',
+                name: 'Shocked P(<1.10x)',
                 type: 'line',
                 yAxisIndex: 1,
                 symbolSize: 7,
                 lineStyle: { color: OFA_COLORS.crimson, width: 3 },
                 itemStyle: { color: OFA_COLORS.crimson },
-                data: distShock,
+                data: probShock,
               },
             ]
           : []),
@@ -797,15 +812,19 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
             if (isZero) {
               return `<strong>${row.geo_name}</strong><br/>Baseline ${horizonYrs}-Yr Cumulative NCI: <strong>${formatCurrency(
                 row.cum_nci_baseline
-              )}</strong><br/>Baseline Peak Distress: ${formatPctSafe(row.yr_peak_distress_pct)}`;
+              )}</strong><br/>FFSC Zone: <strong>${row.worst_solvency_zone || '—'}</strong> · Min DSCR: ${
+                row.min_dscr_baseline != null ? `${Number(row.min_dscr_baseline).toFixed(2)}x` : '—'
+              }<br/>Peak P(DSCR &lt; 1.10x): ${formatPctSafe(row.yr_peak_prob_dscr_below_110_pct ?? row.yr_peak_distress_pct)}`;
             }
             return `<strong>${row.geo_name}</strong><br/>Baseline ${horizonYrs}-Yr Cumulative NCI: ${formatCurrency(
               row.cum_nci_baseline
             )}<br/>${horizonYrs}-Yr Cumulative NCI Δ: <strong>${formatCurrency(row.cum_nci_delta, {
               signed: true,
-            })}</strong><br/>Peak Distress: ${formatPctSafe(row.yr_peak_distress_pct)} (${formatSignedPp(
-              row.yr_peak_distress_delta_pp
-            )})`;
+            })}</strong><br/>FFSC Zone: <strong>${row.worst_solvency_zone || '—'}</strong> · Min DSCR: ${
+              row.min_dscr_shocked != null ? `${Number(row.min_dscr_shocked).toFixed(2)}x` : '—'
+            }<br/>Peak P(DSCR &lt; 1.10x): ${formatPctSafe(
+              row.yr_peak_prob_dscr_below_110_pct ?? row.yr_peak_distress_pct
+            )} (${formatSignedPp(row.yr_peak_prob_dscr_delta_pp ?? row.yr_peak_distress_delta_pp)})`;
           },
         },
         grid: { top: 12, left: 16, right: 72, bottom: 28, containLabel: true },
@@ -1057,15 +1076,15 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
                 )} Net Cash Income Impact`}
           </h1>
           <p className="text-xs text-[#5B6B76]">
-            Powered by Provincial-Summed Disciplined Bottom-Up OpEx (
-            {data?.validation?.opex_nowcast_oos_mape?.CA_BU_ProvSum_Disc_DecBoC != null
-              ? `${data.validation.opex_nowcast_oos_mape.CA_BU_ProvSum_Disc_DecBoC.toFixed(2)}% CA OOS MAPE`
+            Powered by Cointegrated Bivariate VECM + DAR Baseline (
+            {data?.validation?.multiyear_vecm_vs_legacy_oos?.by_geo?.CA?.h5?.nci_mape_reduction_pct != null
+              ? `−${data.validation.multiyear_vecm_vs_legacy_oos.by_geo.CA.h5.nci_mape_reduction_pct.toFixed(0)}% 5-Yr NCI OOS Error`
               : 'Live OOS Backtested'}
-            ), 2-Factor ARDL Interest Repricing (R² ={' '}
+            ), Provincial LOOCV-Ridge 2F ARDL Interest (R² ={' '}
             {data?.validation?.interest_2f_ardl_oos_mape?.CA_R2 != null
               ? data.validation.interest_2f_ardl_oos_mape.CA_R2.toFixed(3)
               : '—'}
-            ), 18-Sector Trade Engine, Q1–Q3 2026 Receipts, and 1,000-path vectorized Monte Carlo.
+            ), World Bank Fertilizer Bridge, 18-Sector Trade Engine, and 1,000-path Ledoit-Wolf Monte Carlo.
           </p>
         </div>
 
@@ -1147,13 +1166,34 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
             subtitle={`Cum. RNI Δ: ${formatCurrency(kpis.cum_rni_delta, { signed: true })}`}
           />
           <KpiCard
-            label={`FFSC Financial Distress (${data.focus_year})`}
-            value={kpis.focus_distress_shocked_pct}
+            label={`P(DSCR < 1.10x) (${data.focus_year})`}
+            value={kpis.focus_prob_dscr_below_110_shocked_pct ?? kpis.focus_distress_shocked_pct}
             unit="percent"
-            yoyDiff={data.is_zero_shock ? null : kpis.focus_distress_delta_pp}
+            yoyDiff={data.is_zero_shock ? null : (kpis.focus_prob_dscr_below_110_delta_pp ?? kpis.focus_distress_delta_pp)}
             invertColors
-            accent={kpis.focus_distress_shocked_pct >= 15 ? 'crimson' : 'bluewood'}
-            subtitle={`DSCR: ${kpis.focus_dscr_shocked.toFixed(2)}x (Base ${kpis.focus_dscr_base.toFixed(2)}x)`}
+            badge={
+              kpis.focus_solvency_zone_shocked
+                ? {
+                    text: `FFSC ${kpis.focus_solvency_zone_shocked}`,
+                    tone:
+                      kpis.focus_solvency_zone_shocked === 'Vulnerable'
+                        ? 'crimson'
+                        : kpis.focus_solvency_zone_shocked === 'Caution'
+                        ? 'tulip'
+                        : 'bluewood',
+                  }
+                : undefined
+            }
+            accent={
+              kpis.focus_solvency_zone_shocked === 'Vulnerable'
+                ? 'crimson'
+                : kpis.focus_solvency_zone_shocked === 'Caution'
+                ? 'tulip'
+                : 'bluewood'
+            }
+            subtitle={`DSCR ${kpis.focus_dscr_shocked.toFixed(2)}x (Base ${kpis.focus_dscr_base.toFixed(2)}x)${
+              kpis.focus_dar_shocked_pct != null ? ` · DAR ${kpis.focus_dar_shocked_pct.toFixed(1)}%` : ''
+            }`}
           />
         </div>
       )}
@@ -1612,10 +1652,12 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
                   <>
                     <div className="space-y-1">
                       <div className="flex justify-between text-xs">
-                        <span className="font-medium text-[#1A242B]">Interest Rate Shock (Prime / 5Y Bond)</span>
+                        <span className="font-medium text-[#1A242B]">
+                          {params.bond_5y_bps === null ? 'Interest Rate Shock (Parallel Prime & 5Y)' : 'Prime / Policy Rate Shock'}
+                        </span>
                         <span
                           className={`font-display font-bold tabular-nums ${
-                            params.interest_rate_bps > 0 ? 'text-[#D7182A]' : params.interest_rate_bps < 0 ? 'text-[#2D6A4F]' : 'text-[#64748B]'
+                            params.interest_rate_bps > 0 ? 'text-[#D7182A]' : params.interest_rate_bps < 0 ? 'text-[#334B58]' : 'text-[#64748B]'
                           }`}
                         >
                           {params.interest_rate_bps > 0 ? `+${params.interest_rate_bps}` : params.interest_rate_bps} bps
@@ -1631,8 +1673,67 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
                         className="w-full accent-[#D7182A] h-1.5 cursor-pointer"
                       />
                       <div className="text-[11px] text-[#5B6B76]">
-                        Reprices farm debt along empirical 2F ARDL ramp (38% Yr-1 → 72% Yr-5 as fixed mortgages roll over).
+                        Reprices farm debt via each province&apos;s own LOOCV-Ridge 2-factor ARDL impulse response (Prime + 5Y GoC Bond).
                       </div>
+                    </div>
+
+                    {/* Optional 5-Year GoC Bond Yield-Curve Twist (WP-B3) */}
+                    <div className="space-y-1.5 bg-[#FAF8F5] border border-[#EDE6DE] rounded-lg p-2.5 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-display font-bold text-[11px] text-[#334B58]">
+                          5-Year GoC Yield-Curve Twist
+                        </span>
+                        <div className="inline-flex rounded border border-[#D8D0C5] overflow-hidden text-[10px] font-display font-bold">
+                          <button
+                            type="button"
+                            onClick={() => updateParam('bond_5y_bps', null)}
+                            className={`px-2 py-0.5 ${
+                              params.bond_5y_bps === null ? 'bg-[#334B58] text-white' : 'bg-white text-[#334B58]'
+                            }`}
+                          >
+                            Parallel
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => updateParam('bond_5y_bps', params.interest_rate_bps)}
+                            className={`px-2 py-0.5 ${
+                              params.bond_5y_bps !== null ? 'bg-[#D7182A] text-white' : 'bg-white text-[#334B58]'
+                            }`}
+                          >
+                            Custom 5Y
+                          </button>
+                        </div>
+                      </div>
+                      {params.bond_5y_bps !== null ? (
+                        <div className="space-y-1">
+                          <div className="flex justify-between text-[11px]">
+                            <span className="text-[#5B6B76]">
+                              5Y GoC Bond Shock (Spread vs Prime:{' '}
+                              <strong>
+                                {params.bond_5y_bps - params.interest_rate_bps >= 0 ? '+' : ''}
+                                {params.bond_5y_bps - params.interest_rate_bps} bps
+                              </strong>
+                              )
+                            </span>
+                            <span className="font-display font-bold tabular-nums text-[#334B58]">
+                              {params.bond_5y_bps > 0 ? `+${params.bond_5y_bps}` : params.bond_5y_bps} bps
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={-300}
+                            max={500}
+                            step={25}
+                            value={params.bond_5y_bps}
+                            onChange={(e) => updateParam('bond_5y_bps', Number(e.target.value))}
+                            className="w-full accent-[#334B58] h-1.5 cursor-pointer"
+                          />
+                        </div>
+                      ) : (
+                        <div className="text-[10px] text-[#5B6B76] leading-snug">
+                          Locked parallel with Prime. Switch to <strong>Custom 5Y</strong> to model steepener or flattener mortgage shocks independently.
+                        </div>
+                      )}
                     </div>
 
                     <div className="space-y-1 pt-2 border-t border-[#EDE6DE]">
@@ -1652,7 +1753,7 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
                         className="w-full accent-[#334B58] h-1.5 cursor-pointer"
                       />
                       <div className="text-[11px] text-[#7A4B00] bg-[#ECA842]/15 rounded px-2.5 py-1.5">
-                        <strong>Conditional ERPT Basis:</strong> USD-controlled CAD/USD ERPT on tradable inputs (Mach Fuel +0.85, Fert +0.88/+0.95, Feed +0.64/+0.83, Seed/Pest +0.10 Yr-1) with 2023 StatCan 36-10-0478-01 SUT shares &amp; Campa &amp; Goldberg (2005) 0.70 border ERPT on export receipts.
+                        <strong>Conditional ERPT Basis:</strong> USD-controlled CAD/USD ERPT on tradable inputs (Mach Fuel +0.85, Fert +0.88/+0.95, Feed +0.64/+0.83) paired with direct Law-of-One-Price FX pass-through on exchange-priced bulk exports (grains, oilseeds, cattle, hogs) and 0.70 border ERPT on contract horticulture.
                       </div>
                     </div>
 
@@ -2065,8 +2166,9 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
                         {formatCurrency(cum.combined_delta, { signed: true })}
                       </div>
                       <div className="text-[10px] text-[#64748B] mt-0.5">
-                        Distress Δ vs SQ: {foc.distress_reduction_pp > 0 ? '+' : ''}
-                        {foc.distress_reduction_pp} pp
+                        P(&lt;1.10x) Δ vs SQ:{' '}
+                        {(foc.prob_dscr_below_110_delta_pp ?? foc.distress_reduction_pp) > 0 ? '+' : ''}
+                        {foc.prob_dscr_below_110_delta_pp ?? foc.distress_reduction_pp} pp
                       </div>
                     </div>
 
@@ -2212,11 +2314,26 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
             </div>
 
             <div className="bg-white rounded-xl border border-[#E2DBD2] p-5 shadow-[0_1px_4px_rgba(26,36,43,0.04)]">
-              <h3 className="font-display font-bold text-sm text-[#1A242B]">
-                Debt Service Coverage (DSCR) &amp; FFSC Distress Risk
-              </h3>
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-display font-bold text-sm text-[#1A242B]">
+                  Debt Service Coverage (DSCR) &amp; Empirical P(DSCR &lt; 1.10x)
+                </h3>
+                {kpis?.focus_solvency_zone_shocked && (
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-display font-bold uppercase ${
+                      kpis.focus_solvency_zone_shocked === 'Vulnerable'
+                        ? 'bg-[#D7182A]/12 text-[#D7182A]'
+                        : kpis.focus_solvency_zone_shocked === 'Caution'
+                        ? 'bg-[#ECA842]/25 text-[#7A4B00]'
+                        : 'bg-[#334B58]/12 text-[#334B58]'
+                    }`}
+                  >
+                    {data?.focus_year} FFSC: {kpis.focus_solvency_zone_shocked}
+                  </span>
+                )}
+              </div>
               <p className="text-[11px] text-[#5B6B76] mb-2">
-                Anchored to live provincial Debt-to-Asset ratios and FFSC 1.10x repayment threshold.
+                Deterministic FFSC / USDA ERS solvency ratios (StatCan FFS debt schedules) paired with 1,000-path Ledoit-Wolf Monte Carlo breach probability.
               </p>
               <EChart option={solvencyOption} height={300} />
             </div>
@@ -2373,6 +2490,64 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
                     ON: {data.validation?.depreciation_5y_drift_oos_mape?.ON?.toFixed(2) ?? '—'}% MAPE (Provincial-Summed 5Y Drift)
                   </div>
                 </div>
+                {data.validation?.nci_nowcast_oos && (
+                  <div className="bg-[#FAF8F5] border border-[#EDE6DE] rounded p-2.5">
+                    <div className="text-[10px] uppercase text-[#5B6B76] font-bold">Bottom-Line NCI &amp; RNI Nowcast</div>
+                    <div className="text-base font-display font-extrabold text-[#334B58]">
+                      {data.validation.nci_nowcast_oos.CA_mape_pct?.toFixed(2)}% CA /{' '}
+                      {data.validation.nci_nowcast_oos.ON_mape_pct?.toFixed(1)}% ON NCI
+                    </div>
+                    <div className="text-[11px] text-[#64748B]">
+                      CA MAE {formatCurrency(data.validation.nci_nowcast_oos.CA_mae_cad)} · RNI:{' '}
+                      {data.validation.rni_nowcast_oos?.CA_mape_pct?.toFixed(1)}% CA /{' '}
+                      {data.validation.rni_nowcast_oos?.ON_mape_pct?.toFixed(1)}% ON
+                    </div>
+                  </div>
+                )}
+                {data.validation?.multiyear_vecm_vs_legacy_oos?.by_geo?.CA?.h5 && (
+                  <div className="bg-[#FAF8F5] border border-[#EDE6DE] rounded p-2.5">
+                    <div className="text-[10px] uppercase text-[#5B6B76] font-bold">
+                      5-Yr VECM+DAR vs Legacy ({data.validation.multiyear_vecm_vs_legacy_oos.origins})
+                    </div>
+                    <div className="text-base font-display font-extrabold text-[#334B58]">
+                      −{data.validation.multiyear_vecm_vs_legacy_oos.by_geo.CA.h5.nci_mape_reduction_pct}% CA / −
+                      {data.validation.multiyear_vecm_vs_legacy_oos.by_geo.ON?.h5?.nci_mape_reduction_pct}% ON
+                    </div>
+                    <div className="text-[11px] text-[#64748B]">
+                      CA h=5 NCI: {data.validation.multiyear_vecm_vs_legacy_oos.by_geo.CA.h5.legacy_nci_mape_pct}% →{' '}
+                      {data.validation.multiyear_vecm_vs_legacy_oos.by_geo.CA.h5.vecm_nci_mape_pct}% (beats legacy h=1..5)
+                    </div>
+                  </div>
+                )}
+                {data.validation?.year_t1_fert_bridge_oos?.CA && (
+                  <div className="bg-[#FAF8F5] border border-[#EDE6DE] rounded p-2.5">
+                    <div className="text-[10px] uppercase text-[#5B6B76] font-bold">Year t+1 World Bank Fert Bridge</div>
+                    <div className="text-base font-display font-extrabold text-[#334B58]">
+                      −{data.validation.year_t1_fert_bridge_oos.CA.mae_reduction_pct}% CA / −
+                      {data.validation.year_t1_fert_bridge_oos.ON?.mae_reduction_pct}% ON MAE
+                    </div>
+                    <div className="text-[11px] text-[#64748B]">
+                      CA MAE {data.validation.year_t1_fert_bridge_oos.CA.bridge_mae_pp} pp vs{' '}
+                      {data.validation.year_t1_fert_bridge_oos.CA.median_mae_pp} pp trailing median
+                    </div>
+                  </div>
+                )}
+                {data.validation?.mc_pit_coverage_oos?.by_geo?.ON && (
+                  <div className="bg-[#FAF8F5] border border-[#EDE6DE] rounded p-2.5">
+                    <div className="text-[10px] uppercase text-[#5B6B76] font-bold">
+                      Monte Carlo PIT Coverage ({data.validation.mc_pit_coverage_oos.origins})
+                    </div>
+                    <div className="text-base font-display font-extrabold text-[#334B58]">
+                      {data.validation.mc_pit_coverage_oos.by_geo.ON.h1_p10_p90_pct}% ON /{' '}
+                      {data.validation.mc_pit_coverage_oos.by_geo.CA?.h3_p10_p90_pct}% CA
+                    </div>
+                    <div className="text-[11px] text-[#64748B]">
+                      Realized P10–P90 (80% target) · Nested OpEx audit:{' '}
+                      {data.validation.nested_opex_selection_oos?.CA?.fixed_spec_mape_pct}% fixed vs{' '}
+                      {data.validation.nested_opex_selection_oos?.CA?.nested_oos_mape_pct}% nested
+                    </div>
+                  </div>
+                )}
               </div>
               <ul className="space-y-1.5 text-[11px] text-[#5B6B76] pt-1">
                 {(data.disclosures || []).map((d: string, i: number) => (

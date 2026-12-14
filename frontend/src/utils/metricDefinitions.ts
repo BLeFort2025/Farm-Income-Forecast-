@@ -110,6 +110,15 @@ export const INCOME_AND_CORE_MEASURES: Record<string, MetricDefinition> = {
     what: 'Expands the federally funded interest-free cash-advance limit per producer from the permanent $100,000 statutory default (or 2026 temporary $250,000 non-canola / $500,000 canola limits) to a permanent $350,000 across eligible crops and livestock. Supply-managed dairy, poultry, eggs, and cannabis are excluded.',
     why: 'Provides immediate in-year cash-interest relief that scales directly upward when Bank of Canada Prime rises—hedging the exact debt-servicing channel that AgriStability excludes, with zero AgriStability clawback.',
   },
+  ffsc_solvency: {
+    key: 'ffsc_solvency',
+    title: 'FFSC / USDA ERS Solvency Zones & P(DSCR < 1.10×)',
+    shortLabel: 'FFSC Solvency',
+    formula: 'DSCR = (NCI + Interest) ÷ (Interest + Principal); DAR = Debt ÷ Assets',
+    source: 'Farm Financial Standards Council (FFSC); StatCan FFS 32-10-0102-01',
+    what: 'Evaluates farm debt repayment capacity deterministically using Farm Financial Standards Council (FFSC) thresholds—Strong (DSCR ≥ 1.25×, DAR ≤ 30%, Interest/FCR ≤ 10%), Caution (DSCR 1.10×–1.25×, DAR 30%–40%, or Interest/FCR > 10%), and Vulnerable (DSCR < 1.10× or DAR > 40%)—paired with the empirical share of 1,000 Ledoit-Wolf Monte Carlo paths falling below 1.10× DSCR.',
+    why: 'Replaces synthetic credit-score assumptions with transparent accounting ratios grounded in provincial Farm Financial Survey short-term and long-term debt maturity schedules and empirical cash-flow volatility.',
+  },
 };
 
 export const REVENUE_CATEGORY_DEFS: Record<string, MetricDefinition> = {

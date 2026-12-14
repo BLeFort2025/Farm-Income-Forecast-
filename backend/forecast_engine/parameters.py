@@ -29,13 +29,16 @@ GEO_CODE_TO_NAME: dict[str, str] = {
 # Official Bank of Canada Inflation-Control Target midpoint (renewed 2.0% annual CPI anchor, Jan 2027–Dec 2031)
 BOC_INFLATION_TARGET: float = 0.020
 
-# Official Bank of Canada Monetary Policy Report / SWP 2026-22 & 2026-36 reference pass-through
-BOC_MPR_TARIFF_PASSTHROUGH: float = 0.75
-
 # Campa & Goldberg (2005, REStat 87(4), Table 1, p. 682): Canadian aggregate border import-price ERPT
-# = 0.75 short-run / 0.65 long-run (midpoint 0.70). Note: Savoie-Chabot & Khan (2015, BoC DP 2015-9)
-# models consumer CPI pass-through (~0.06 total CPI), not border import prices.
+# = 0.75 short-run / 0.65 long-run (midpoint 0.70). Applied to non-exchange contract horticulture/specialty exports;
+# North American exchange-priced bulk commodities (CBOT/ICE/CME, us_lop_spillover >= 0.85) use Law-of-One-Price pass-through.
 BOC_IMPORT_ERPT_ELASTICITY: float = 0.70
+
+# Audited provenance tables retained solely for audit & regression verification (not active model weights)
+METADATA_ONLY_SYMBOLS: set[str] = {
+    "SUT_2022_DIRECT_IMPORT_SHARES",
+    "SUT_2023_DIRECT_IMPORT_SHARES",
+}
 
 # Bank of Canada Policy Rate, Neutral Rate (SAP 2026-21, May 2026), Prime Spread & Term-Premium Guardrails
 BOC_RATE_CALIBRATION: dict[str, Any] = {
@@ -742,23 +745,6 @@ OMAFA_ASABE_CUSTOM_WORK_SHARES: dict[str, dict[str, Any]] = {
     },
 }
 
-# Line-level 2022 StatCan 36-10-0478-01 direct international import shares (retained for backwards compatibility)
-SUT_2022_COUNTER_TARIFF_LINE_IMPORT_SHARES: dict[str, dict[str, float]] = {
-    "CA": {
-        "Machinery Repairs": 0.4405,        # MPG333101 Ag machinery/parts + vehicle parts
-        "Building & Fence Repairs": 0.0703, # MPS23D000 Construction + MPG331202 Steel + Lumber/Plastics
-        "Twine, Wire & Containers": 0.4993, # MPG322201 Paperboard + MPG326109 Plastics + Wood pallets
-    },
-    "ON": {
-        "Machinery Repairs": 0.4813,
-        "Building & Fence Repairs": 0.0757,
-        "Twine, Wire & Containers": 0.4575,
-    },
-}
-
-# Backwards-compatible alias referencing the audited 2023 StatCan 36-10-0478-01 Canada direct import shares
-STRUCTURAL_FX_INPUT_IMPORT_SHARES: dict[str, float] = dict(SUT_2023_DIRECT_IMPORT_SHARES["CA"])
-
 # Audited 2026 U.S. Section 338 Targeted Proclamation Parameters (Procl. 11046–11065)
 # Grounded in U.S. Presidential Proclamations (Aug–Sept 2026) & StatCan 2025 CIMT HS-8 trade data;
 # dynamically anchored at runtime to live DuckDB provincial FCR bases & verified against tariff_us_section338.
@@ -849,40 +835,6 @@ JORGENSON_PARAMS: dict[str, float] = {
     "semi_elast_capex_sr_per_100bps": -0.0147,  # -1.47% Year-1 CapEx per +100 bps
     "semi_elast_capex_lr_per_100bps": -0.0367,  # -3.67% Long-run CapEx per +100 bps
     "capex_to_dep_pass_through": 0.14,          # Gradual impact on annual depreciation stock
-    "yr1_output_semi_elast_per_100bps": -0.0015,
-    "lr_output_semi_elast_per_100bps": -0.0115,
-}
-
-# Statutory BRM Automatic Stabilizer Parameters (Sustainable CAP 80% + Ontario RMP $250M Cap)
-# Source: StatCan 32-10-0045/0106; Sustainable CAP (2023–2027) Handbook; Agricorp RMP/SDRM
-BRM_PARAMS: dict[str, Any] = {
-    "agristability_comp_rate": 0.80,
-    "ontario_rmp_annual_cap_cad": 250_000_000.0,
-    "allowable_expense_share": 0.6895,  # Audited 2025 CA CRA RC4060 allowable share of non-interest OpEx (line-specific map below)
-    "timing_split": {
-        # Empirical AAFC 2016–2021 + 2025/26 75% interim cash lag for standalone AgriStability
-        "shallow": {"w_t": 0.08, "w_t1": 0.78, "w_t2": 0.14},
-        "moderate": {"w_t": 0.10, "w_t1": 0.76, "w_t2": 0.14},
-        "severe": {"w_t": 0.12, "w_t1": 0.74, "w_t2": 0.14},
-    },
-    "regime_betas": {
-        "Canada": {"shallow": 0.065, "moderate": 0.125, "severe": 0.185},
-        "Ontario": {"shallow": 0.210, "moderate": 0.225, "severe": 0.245},
-    },
-    # Audited subsector AgriStability/RMP participation scaling multipliers
-    "subsector_multipliers": {
-        "Dairy": {"CA": 0.15, "ON": 0.15},
-        "Poultry & Eggs": {"CA": 0.15, "ON": 0.15},
-        "Beef Cattle & Feedlots": {"CA": 0.90, "ON": 0.90},
-        "Oilseed & Grain": {"CA": 1.03, "ON": 1.03},
-        "Hogs & Pigs": {"CA": 1.50, "ON": 1.25},
-        "Potatoes": {"CA": 1.50, "ON": 1.25},
-        "Vegetables & Melons": {"CA": 1.50, "ON": 1.25},
-        "Fruit & Tree Nuts": {"CA": 1.50, "ON": 1.25},
-        "Greenhouse & Nursery": {"CA": 1.50, "ON": 1.25},
-        "Other Crops": {"CA": 1.00, "ON": 1.00},
-        "Other Livestock": {"CA": 0.90, "ON": 0.90},
-    },
 }
 
 # ==============================================================================
@@ -1121,23 +1073,19 @@ APP_CALIBRATION: dict[str, Any] = {
     "working_capital_input_elasticity": 0.24,
 }
 
-# FFSC / FCC Solvency & Financial Distress Logit Parameters (anchored to FFSC benchmarks)
+# Deterministic FFSC / USDA ERS Solvency Thresholds & Deficit-Financing Parameters
+# Note: Synthetic distress logit weights & hardcoded national gamma_principal removed in Track B;
+# provincial gamma_principal is derived live from StatCan FFS 32-10-0102-01 ST/LT liabilities, and
+# P(DSCR < 1.10x) is computed directly from empirical Ledoit-Wolf ECM Monte Carlo paths.
 SOLVENCY_PARAMS: dict[str, Any] = {
-    "gamma_principal_ca": 0.0713,
-    "gamma_principal_on": 0.0658,
     "phi_debt_normal": 0.580,
     "phi_debt_distress": 0.820,
     "dscr_distress_trigger": 1.150,
-    "logit": {
-        "beta_0": -2.40,       # 8.32% distress probability strictly AT the FFSC benchmark (DSCR=1.10, FSF=10%, DAR=17%)
-        "beta_dscr": -2.15,    # Lower DSCR raises distress sharply (scaled cleanly across 0.4x–3.0x provincial range)
-        "dscr_benchmark": 1.10,
-        "beta_fsf": 12.50,     # Higher Interest/FCR raises distress
-        "fsf_benchmark": 0.10,
-        "beta_dar": 4.20,      # Higher Debt/Assets raises distress
-        "dar_benchmark": 0.17,
+    "ffsc_thresholds": {
+        "dscr_vulnerable": 1.10,
+        "dscr_caution": 1.25,
+        "dar_vulnerable_pct": 40.0,
+        "dar_caution_pct": 30.0,
+        "fsf_caution_pct": 10.0,
     },
 }
-
-# Empirical 5-year cumulative debt repricing ramp (calibrated to 2001–2025 BoC 2F ARDL fit: 37.8% Yr-1 -> 72% Yr-5)
-EMPIRICAL_RATE_PASSTHROUGH_RAMP: list[float] = [0.378, 0.515, 0.610, 0.675, 0.720, 0.760, 0.790, 0.815, 0.835, 0.850]

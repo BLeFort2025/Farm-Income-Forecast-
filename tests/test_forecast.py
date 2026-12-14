@@ -598,6 +598,111 @@ def test_track_a_correctness_reconciliation_and_security_invariants(monkeypatch)
     assert csv_ffs.status_code == 200
     assert "32-10-0102-01" in csv_ffs.text and "Dairy" in csv_ffs.text
 
+
+def test_track_b_forecasting_rigor_and_zero_heuristic_gates():
+    """Verify all 7 Track B econometric, solvency, Monte Carlo, OOS, and dead-parameter invariants."""
+    import ast
+    from pathlib import Path
+    from backend.forecast_engine import parameters as params_mod
+    from backend.forecast_engine.baseline import build_all_provincial_baselines
+    from backend.forecast_engine.shocks import _tariff_price_multiplier
+
+    base = build_all_provincial_baselines(horizon=10)
+    val = base["validation"]
+    emp = base["empirical_params"]
+
+    # Gate 1 (WP-B1): 10-year zero-shock RNI & DSCR stability (no structural collapse) + live KLEMS MFP
+    assert emp["klems_drift_anchors"]["ca_klems_mfp_cagr_30y"] > 0.004
+    for g, min_dscr35 in (("CA", 1.20), ("ON", 1.15)):
+        rows = base["forecasts"][g]
+        r27, r35 = rows[1], rows[-1]
+        assert r35["rni"] > 0.90 * r27["rni"], f"{g} 10-yr RNI collapsed: {r27['rni']} -> {r35['rni']}"
+        assert r35["dscr"] > min_dscr35, f"{g} 2035 DSCR too low: {r35['dscr']}"
+
+    # Gate 2 (WP-B7): Multi-year expanding-window VECM+DAR beats legacy independent drift on h=1,2,3,5 (>=25% at h=5)
+    assert val["nci_nowcast_oos"]["CA_mape_pct"] < 4.5
+    assert val["rni_nowcast_oos"]["CA_mape_pct"] < 12.0
+    my = val["multiyear_vecm_vs_legacy_oos"]["by_geo"]
+    for g in ("CA", "ON"):
+        for hk in ("h1", "h2", "h3", "h5"):
+            assert my[g][hk]["vecm_nci_mape_pct"] < my[g][hk]["legacy_nci_mape_pct"], f"{g} {hk} VECM failed to beat legacy"
+            assert my[g][hk]["vecm_rni_mae_cad"] < my[g][hk]["legacy_rni_mae_cad"], f"{g} {hk} RNI MAE failed"
+        assert my[g]["h5"]["nci_mape_reduction_pct"] >= 25.0, f"{g} h=5 reduction too small: {my[g]['h5']}"
+
+    # Gate 3 (WP-B2): Year t+1 World Bank Fertilizer + FIPI bridge strictly beats 5Y median OOS
+    fb = val["year_t1_fert_bridge_oos"]
+    for g in ("CA", "ON"):
+        assert fb[g]["bridge_mae_pp"] < fb[g]["median_mae_pp"]
+        assert fb[g]["mae_reduction_pct"] >= 25.0
+
+    # Gate 4 (WP-B3): All 10 provinces have positive LOOCV-Ridge ARDL b2 > 0 & b3 > 0 + exact 5Y yield-curve twist additivity
+    for p in params_mod.PROVINCES:
+        ardl = base["opex_2026"][p]["ardl"]
+        assert ardl["b2"] > 0.0 and ardl["b3"] > 0.0, f"{p} ARDL clipped: {ardl}"
+    r_twist = client.post(
+        "/api/forecast/simulate",
+        json={"geo": "CA", "horizon": 5, "interest_rate_bps": 0, "bond_5y_bps": 200, "include_mc": False},
+    ).json()
+    r_par = client.post(
+        "/api/forecast/simulate",
+        json={"geo": "CA", "horizon": 5, "interest_rate_bps": 200, "bond_5y_bps": None, "include_mc": False},
+    ).json()
+    d_twist = r_twist["kpis"]["cum_nci_delta"]
+    d_par = r_par["kpis"]["cum_nci_delta"]
+    sum_provs = sum(x["cum_nci_delta"] for x in r_twist["provincial_comparison"])
+    assert d_twist < -1e7 and d_par < d_twist
+    assert abs(d_twist - sum_provs) < 2.0
+
+    # Gate 5 (WP-B4): Zero synthetic distress logit; deterministic FFSC zones & FFS provincial gamma_principal
+    assert "logit" not in params_mod.SOLVENCY_PARAMS
+    assert "gamma_principal_ca" not in params_mod.SOLVENCY_PARAMS
+    assert "ffsc_thresholds" in params_mod.SOLVENCY_PARAMS
+    for g in ["CA", *params_mod.PROVINCES]:
+        gp = emp["ffs_gamma_principal"][g]["gamma_principal"]
+        assert 0.04 < gp < 0.12
+    sim_on = client.post("/api/forecast/simulate", json={"geo": "ON", "horizon": 5, "include_mc": True}).json()
+    assert sim_on["kpis"]["focus_solvency_zone_shocked"] in ("Strong", "Caution", "Vulnerable")
+    assert sim_on["kpis"]["focus_dar_shocked_pct"] > 0.0
+    assert "prob_dscr_below_110_pct" in sim_on["shocked_series"][0]
+
+    # Gate 6 (WP-B5): Unbiased Year-10 ECM Monte Carlo (|P50 - det| < 2.5%, bounded P10-P90 width < 140%) & PIT coverage
+    r35_ca = base["forecasts"]["CA"][-1]
+    mc35_ca = base["mc_baseline_cache"]["CA"][2035]["nci"]
+    assert abs(mc35_ca["p50"] - r35_ca["nci"]) / abs(r35_ca["nci"]) < 0.025
+    assert (mc35_ca["p90"] - mc35_ca["p10"]) / abs(r35_ca["nci"]) < 1.40
+    pit_on = val["mc_pit_coverage_oos"]["by_geo"]["ON"]
+    assert 60.0 <= pit_on["h1_p10_p90_pct"] <= 95.0
+    assert 60.0 <= pit_on["h3_p10_p90_pct"] <= 95.0
+
+    # Gate 7 (WP-B6): Smooth continuous us_lop_spillover, transparent clamp_residual_cad, 2025 CF spot_hold, 0 dead params
+    m_zero = _tariff_price_multiplier(25.0, 0.70, 0.0, 0.90)
+    m_tiny = _tariff_price_multiplier(25.0, 0.70, 0.001, 0.90)
+    m_full = _tariff_price_multiplier(25.0, 0.70, 0.50, 0.90)
+    assert m_zero == 0.0
+    assert abs(m_tiny) < abs(m_full) * 0.05  # Smooth near zero — no discontinuous 0 -> 0.80 jump!
+    assert "clamp_residual_cad" in sim_on["shocked_series"][0]["attribution"]
+
+    p_path = Path("backend/forecast_engine/parameters.py")
+    tree = ast.parse(p_path.read_text(encoding="utf-8"))
+    top_syms = set()
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            for t in node.targets:
+                if isinstance(t, ast.Name) and not t.id.startswith("_"):
+                    top_syms.add(t.id)
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and not node.target.id.startswith("_"):
+            top_syms.add(node.target.id)
+    meta_only = getattr(params_mod, "METADATA_ONLY_SYMBOLS", set())
+    corpus = "\n".join(
+        f.read_text(encoding="utf-8")
+        for root in (Path("backend"), Path("tests"))
+        for f in root.rglob("*.py")
+        if f.resolve() != p_path.resolve()
+    )
+    unused = sorted(s for s in top_syms if s not in meta_only and s != "METADATA_ONLY_SYMBOLS" and s not in corpus)
+    assert not unused, f"Dead/unused symbols in parameters.py: {unused}"
+
+
     honey = client.get("/api/geography/ontario-counties?year=2025&commodity=Honey").json()
     honey_share_sum = sum(c["share_pct"] or 0.0 for c in honey["counties"])
     assert honey_share_sum < 85.0, f"Suppressed counties inflated Honey share sum to {honey_share_sum}%"
