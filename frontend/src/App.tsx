@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import {
   BarChart3,
   GitCompare,
@@ -20,16 +20,16 @@ import { DollarBasis, MetaResponse, NavTab, SectorProfile, UpdateCheckResponse }
 import { apiGet } from './utils/api';
 import { OfaFooter } from './components/OfaFooter';
 import { UpdateMonitorDrawer } from './components/UpdateBanner';
-import { OverviewView } from './views/OverviewView';
-import { ForecastView } from './views/ForecastView';
-import { DriversView } from './views/DriversView';
-import { CommoditiesView } from './views/CommoditiesView';
-import { ExpensesView } from './views/ExpensesView';
-import { FarmTypesView } from './views/FarmTypesView';
-import { GeographyView } from './views/GeographyView';
-import { BalanceSheetView } from './views/BalanceSheetView';
-import { FarmFamiliesView } from './views/FarmFamiliesView';
-import { MeasureGuideView } from './views/MeasureGuideView';
+const OverviewView = lazy(() => import('./views/OverviewView').then((m) => ({ default: m.OverviewView })));
+const ForecastView = lazy(() => import('./views/ForecastView').then((m) => ({ default: m.ForecastView })));
+const DriversView = lazy(() => import('./views/DriversView').then((m) => ({ default: m.DriversView })));
+const CommoditiesView = lazy(() => import('./views/CommoditiesView').then((m) => ({ default: m.CommoditiesView })));
+const ExpensesView = lazy(() => import('./views/ExpensesView').then((m) => ({ default: m.ExpensesView })));
+const FarmTypesView = lazy(() => import('./views/FarmTypesView').then((m) => ({ default: m.FarmTypesView })));
+const GeographyView = lazy(() => import('./views/GeographyView').then((m) => ({ default: m.GeographyView })));
+const BalanceSheetView = lazy(() => import('./views/BalanceSheetView').then((m) => ({ default: m.BalanceSheetView })));
+const FarmFamiliesView = lazy(() => import('./views/FarmFamiliesView').then((m) => ({ default: m.FarmFamiliesView })));
+const MeasureGuideView = lazy(() => import('./views/MeasureGuideView').then((m) => ({ default: m.MeasureGuideView })));
 
 const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: React.ComponentType<any> }> = [
   { id: 'overview', label: 'Overview', icon: BarChart3 },
@@ -406,7 +406,13 @@ export const App: React.FC = () => {
             Connecting to Canadian Farm Income Explorer database...
           </div>
         ) : (
-          <>
+          <Suspense
+            fallback={
+              <div className="py-20 text-center text-xs font-display font-semibold text-[#5B6B76]">
+                Loading module...
+              </div>
+            }
+          >
             {activeTab === 'overview' && (
               <OverviewView
                 geo={geo}
@@ -456,7 +462,7 @@ export const App: React.FC = () => {
             {activeTab === 'guide' && (
               <MeasureGuideView meta={meta} geo={geo} year={year} basis={basis} />
             )}
-          </>
+          </Suspense>
         )}
       </main>
 

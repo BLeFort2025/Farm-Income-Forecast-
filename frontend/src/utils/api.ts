@@ -1,4 +1,8 @@
-export async function apiGet<T>(path: string, params?: Record<string, string | number | boolean | undefined | null>): Promise<T> {
+export async function apiGet<T>(
+  path: string,
+  params?: Record<string, string | number | boolean | undefined | null>,
+  signal?: AbortSignal
+): Promise<T> {
   const url = new URL(path, window.location.origin);
   if (params) {
     Object.entries(params).forEach(([k, v]) => {
@@ -7,7 +11,7 @@ export async function apiGet<T>(path: string, params?: Record<string, string | n
       }
     });
   }
-  const resp = await fetch(url.toString());
+  const resp = await fetch(url.toString(), { signal });
   if (!resp.ok) {
     const txt = await resp.text();
     throw new Error(`API ${resp.status}: ${txt.slice(0, 200)}`);

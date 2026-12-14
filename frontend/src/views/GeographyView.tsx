@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import * as echarts from 'echarts';
+import { echarts } from '../utils/echartsSetup';
 import { Download, MapPin } from 'lucide-react';
 import { EChart } from '../components/EChart';
 import { DollarBasis, SectorProfile } from '../types/api';
@@ -99,10 +99,15 @@ export const GeographyView: React.FC<GeographyViewProps> = ({ geo, year, basis, 
   };
 
   useEffect(() => {
-    if (mode === 'provinces') {
-      ensureMap('provinces');
-      apiGet('/api/geography/provinces', { year, basis }).then(setProvData);
-    }
+    if (mode !== 'provinces') return;
+    const ctrl = new AbortController();
+    ensureMap('provinces').catch(() => {});
+    apiGet('/api/geography/provinces', { year, basis }, ctrl.signal)
+      .then(setProvData)
+      .catch((err) => {
+        if (err?.name !== 'AbortError') console.error(err);
+      });
+    return () => ctrl.abort();
   }, [mode, year, basis]);
 
   const PROV_TO_UID: Record<string, string> = {
@@ -110,40 +115,57 @@ export const GeographyView: React.FC<GeographyViewProps> = ({ geo, year, basis, 
   };
 
   useEffect(() => {
-    if (mode === 'census') {
-      const layer = censusLevel === 'CAR' ? 'car' : 'cd';
-      const prUid = censusProv !== 'CA' ? PROV_TO_UID[censusProv] : undefined;
-      ensureMap(layer, prUid);
-      apiGet('/api/geography/subprovincial', { level: censusLevel, prov: censusProv }).then((res: any) => {
+    if (mode !== 'census') return;
+    const ctrl = new AbortController();
+    const layer = censusLevel === 'CAR' ? 'car' : 'cd';
+    const prUid = censusProv !== 'CA' ? PROV_TO_UID[censusProv] : undefined;
+    ensureMap(layer, prUid).catch(() => {});
+    apiGet('/api/geography/subprovincial', { level: censusLevel, prov: censusProv }, ctrl.signal)
+      .then((res: any) => {
         setCensusData(res);
         if (res?.regions?.length) {
           setSelectedCensusUid(res.regions[0].boundary_uid);
         }
+      })
+      .catch((err) => {
+        if (err?.name !== 'AbortError') console.error(err);
       });
-    }
+    return () => ctrl.abort();
   }, [mode, censusLevel, censusProv]);
 
   useEffect(() => {
-    if (mode === 'census' && selectedCensusUid) {
-      apiGet('/api/geography/subprovincial/detail', { level: censusLevel, boundary_uid: selectedCensusUid }).then(
-        setCensusDetail
-      );
-    }
+    if (mode !== 'census' || !selectedCensusUid) return;
+    const ctrl = new AbortController();
+    apiGet('/api/geography/subprovincial/detail', { level: censusLevel, boundary_uid: selectedCensusUid }, ctrl.signal)
+      .then(setCensusDetail)
+      .catch((err) => {
+        if (err?.name !== 'AbortError') console.error(err);
+      });
+    return () => ctrl.abort();
   }, [mode, censusLevel, selectedCensusUid]);
 
   useEffect(() => {
-    if (mode === 'ontario_omafa') {
-      ensureMap('ontario_cd');
-      apiGet('/api/geography/ontario-counties', {
+    if (mode !== 'ontario_omafa') return;
+    const ctrl = new AbortController();
+    ensureMap('ontario_cd').catch(() => {});
+    apiGet(
+      '/api/geography/ontario-counties',
+      {
         year: Math.min(2025, Math.max(2011, year)),
         commodity: omafaCommodity,
         county: omafaCounty || undefined,
         basis,
-      }).then((res: any) => {
+      },
+      ctrl.signal
+    )
+      .then((res: any) => {
         setOmafaData(res);
         if (!omafaCounty && res?.selected_county) setOmafaCounty(res.selected_county);
+      })
+      .catch((err) => {
+        if (err?.name !== 'AbortError') console.error(err);
       });
-    }
+    return () => ctrl.abort();
   }, [mode, year, omafaCommodity, omafaCounty, basis]);
 
   // 1. Provinces Choropleth Option

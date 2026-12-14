@@ -31,10 +31,17 @@ export const CommoditiesView: React.FC<CommoditiesViewProps> = ({ geo, geoName, 
   }, [sector.id, sector.receipt_category]);
 
   useEffect(() => {
+    const ctrl = new AbortController();
     setLoading(true);
-    apiGet('/api/commodities', { geo, year, basis, category })
+    apiGet('/api/commodities', { geo, year, basis, category }, ctrl.signal)
       .then(setData)
-      .finally(() => setLoading(false));
+      .catch((err) => {
+        if (err?.name !== 'AbortError') console.error(err);
+      })
+      .finally(() => {
+        if (!ctrl.signal.aborted) setLoading(false);
+      });
+    return () => ctrl.abort();
   }, [geo, year, basis, category]);
 
   useEffect(() => {
@@ -51,10 +58,17 @@ export const CommoditiesView: React.FC<CommoditiesViewProps> = ({ geo, geoName, 
       setDetail(null);
       return;
     }
+    const ctrl = new AbortController();
     setDetailLoading(true);
-    apiGet('/api/commodities/detail', { raw_commodity: selectedRaw, geo, basis })
+    apiGet('/api/commodities/detail', { raw_commodity: selectedRaw, geo, basis }, ctrl.signal)
       .then(setDetail)
-      .finally(() => setDetailLoading(false));
+      .catch((err) => {
+        if (err?.name !== 'AbortError') console.error(err);
+      })
+      .finally(() => {
+        if (!ctrl.signal.aborted) setDetailLoading(false);
+      });
+    return () => ctrl.abort();
   }, [selectedRaw, geo, basis]);
 
   const rankedOption = useMemo(() => {

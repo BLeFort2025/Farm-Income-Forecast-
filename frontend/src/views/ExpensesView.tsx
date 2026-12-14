@@ -52,34 +52,41 @@ export const ExpensesView: React.FC<ExpensesViewProps> = ({ geo, geoName, year, 
   }, [sector.id]);
 
   useEffect(() => {
+    const ctrl = new AbortController();
     setLoading(true);
-    if (!isSectorMode) {
-      apiGet('/api/expenses', { geo, year, basis })
-        .then((res: any) => {
+    const req = !isSectorMode
+      ? apiGet('/api/expenses', { geo, year, basis }, ctrl.signal).then((res: any) => {
           setData(res);
           if (res?.items?.length && !res.line_history?.[selectedAggExpense]) {
             setSelectedAggExpense(res.items[0].item);
           }
         })
-        .finally(() => setLoading(false));
-    } else {
-      apiGet('/api/sector/expenses', {
-        geo,
-        sector_id: sector.id,
-        year,
-        estimate_type: estimateType,
-        basis,
-        include_legacy: includeLegacy,
-      })
-        .then((res: any) => {
+      : apiGet(
+          '/api/sector/expenses',
+          {
+            geo,
+            sector_id: sector.id,
+            year,
+            estimate_type: estimateType,
+            basis,
+            include_legacy: includeLegacy,
+          },
+          ctrl.signal
+        ).then((res: any) => {
           setSectorData(res);
           if (res?.items?.length) {
             const exists = res.items.some((i: any) => i.item === selectedExpenseLine && (i.current || 0) > 0);
             if (!exists) setSelectedExpenseLine(res.items[0].item);
           }
-        })
-        .finally(() => setLoading(false));
-    }
+        });
+    req
+      .catch((err) => {
+        if (err?.name !== 'AbortError') console.error(err);
+      })
+      .finally(() => {
+        if (!ctrl.signal.aborted) setLoading(false);
+      });
+    return () => ctrl.abort();
   }, [isSectorMode, geo, sector.id, year, basis, estimateType, includeLegacy]);
 
   // --- AGGREGATE CHARTS ---

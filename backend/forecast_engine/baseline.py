@@ -225,10 +225,14 @@ def _load_boc_annual_rates(con: duckdb.DuckDBPyConnection) -> dict[str, Any]:
     except Exception:
         pass
 
-    # Load exact BoC Oct 2026 MPR Annual CPI forecast (2026: 2.9%, 2027: 3.1%, 2028: 2.2%)
+    # Load latest published BoC MPR Annual CPI forecast dynamically from DuckDB (fallback to calibrated schedule)
     mpr_cpi: dict[int, float] = dict(BOC_RATE_CALIBRATION["mpr_2026m10_cpi_fallback"])
+    mpr_vintage = "2026M10"
     try:
-        for yr, pct in con.execute("SELECT year, cpi_yoy_pct FROM boc_mpr_cpi ORDER BY year").fetchall():
+        mpr_rows = con.execute("SELECT mpr_vintage, year, cpi_yoy_pct FROM boc_mpr_cpi ORDER BY year").fetchall()
+        for vint, yr, pct in mpr_rows:
+            if vint:
+                mpr_vintage = str(vint)
             mpr_cpi[int(yr)] = float(pct)
     except Exception:
         pass
@@ -239,6 +243,7 @@ def _load_boc_annual_rates(con: duckdb.DuckDBPyConnection) -> dict[str, Any]:
         "latest": latest,
         "term_premia_latest": tp_latest,
         "mpr_cpi_pct": mpr_cpi,
+        "mpr_vintage": mpr_vintage,
         "fad_lag_adjusted": fad_applied,
     }
 
@@ -981,8 +986,9 @@ def _load_counter_tariff_empirical_profile(con: duckdb.DuckDBPyConnection) -> di
         "avg_statutory_rate_pct": float(scope_row[6] or 25.0),
     }
 
-    # Live 2024–2025 StatCan CIMT 71-607-X2021004 HS-10 bilateral U.S. import shares (CA & ON)
+    # Live StatCan CIMT 71-607-X2021004 HS-10 bilateral U.S. import shares across Canada + ALL 10 Provinces
     cimt_map: dict[str, dict[str, float]] = {}
+    cimt_vol_map: dict[str, dict[str, float]] = {}
     try:
         c_rows = con.execute(
             """
@@ -997,17 +1003,50 @@ def _load_counter_tariff_empirical_profile(con: duckdb.DuckDBPyConnection) -> di
                 "statutory_rate_pct": float(s_rate or 25.0),
                 "world_avg_cad": float(w_avg or 0.0),
             }
+            cimt_vol_map[str(grp)] = {"CA": float(w_avg or 0.0)}
     except Exception:
         pass
 
-    # Compute exact Prompt 2 effective cost weight per 100% statutory tariff:
-    # W_100 = s_imp_taxed * s_US_cimt * (1 - r_remission) * beta_pt (ALREADY includes BoC SWP 2026-22/36 pass-through!)
-    active_weights: dict[str, dict[str, float]] = {"CA": {}, "ON": {}}
-    expired_weights: dict[str, dict[str, float]] = {"CA": {}, "ON": {}}
-    capex_weights: dict[str, dict[str, float]] = {"CA": {}, "ON": {}}
+    # Enrich all 10 provinces from cimt_counter_tariff_imports_by_prov (small-sample EB shrinkage toward CA only < $2M)
+    try:
+        p_rows = con.execute(
+            """
+            SELECT geo_code, channel_group, us_share, world_avg_cad
+            FROM cimt_counter_tariff_imports_by_prov
+            WHERE geo_code IN ('AB','BC','MB','NB','NL','NS','ON','PE','QC','SK')
+            """
+        ).fetchall()
+        for g_c, grp, u_sh, w_avg in p_rows:
+            g_str, grp_str = str(g_c), str(grp)
+            if grp_str not in cimt_map:
+                cimt_map[grp_str] = {"CA": 0.50, "ON": 0.50}
+            if grp_str not in cimt_vol_map:
+                cimt_vol_map[grp_str] = {}
+            ca_base = float(cimt_map[grp_str].get("CA", 0.50))
+            w_val = float(w_avg or 0.0)
+            cimt_vol_map[grp_str][g_str] = w_val
+            if g_str == "ON":
+                continue  # Preserve verified ON share verbatim
+            if u_sh is None or w_val <= 0.0:
+                cimt_map[grp_str][g_str] = ca_base
+            elif w_val < 2_000_000.0:
+                # Smooth credibility weight w = V / (V + $2M) prevents noisy 0%/100% swings on tiny Atlantic shipments
+                cred = w_val / (w_val + 2_000_000.0)
+                cimt_map[grp_str][g_str] = round(cred * float(u_sh) + (1.0 - cred) * ca_base, 4)
+            else:
+                cimt_map[grp_str][g_str] = float(u_sh)
+    except Exception:
+        pass
+
+    all_geos = ("CA", *PROVINCES)
+    # Compute exact Prompt 2 effective cost weight per 100% statutory tariff across CA + all 10 provinces:
+    # W_100 = s_imp_taxed * s_US_cimt_geo * (1 - r_remission) * beta_pt (ALREADY includes BoC SWP 2026-22/36 PT!)
+    active_weights: dict[str, dict[str, float]] = {g: {} for g in all_geos}
+    expired_weights: dict[str, dict[str, float]] = {g: {} for g in all_geos}
+    capex_weights: dict[str, dict[str, Any]] = {g: {} for g in all_geos}
     subchannel_audit: list[dict[str, Any]] = []
 
-    for reg in ("CA", "ON"):
+    for reg in all_geos:
         for line_name in ("Machinery Repairs", "Building & Fence Repairs", "Twine, Wire & Containers"):
             active_weights[reg][line_name] = 0.0
             expired_weights[reg][line_name] = 0.0
@@ -1020,22 +1059,19 @@ def _load_counter_tariff_empirical_profile(con: duckdb.DuckDBPyConnection) -> di
         line_name = sc["opex_line"]
         grps = sc["cimt_groups"]
         wts = sc["cimt_weights"]
-        us_ca = sum(w * cimt_map.get(g, {}).get("CA", 0.50) for g, w in zip(grps, wts))
-        us_on = sum(w * cimt_map.get(g, {}).get("ON", 0.53) for g, w in zip(grps, wts))
         s_imp = float(sc["s_imp_taxed"])
         r_rem = float(sc["r_remission"])
         beta = float(sc["beta_pt"])
 
-        w_act_ca = s_imp * us_ca * (1.0 - r_rem) * beta
-        w_act_on = s_imp * us_on * (1.0 - r_rem) * beta
-        w_exp_ca = s_imp * us_ca * beta
-        w_exp_on = s_imp * us_on * beta
+        us_by_geo: dict[str, float] = {}
+        for reg in all_geos:
+            us_val = sum(w * cimt_map.get(g, {}).get(reg, cimt_map.get(g, {}).get("CA", 0.50)) for g, w in zip(grps, wts))
+            us_by_geo[reg] = us_val
+            active_weights[reg][line_name] = round(active_weights[reg][line_name] + s_imp * us_val * (1.0 - r_rem) * beta, 5)
+            expired_weights[reg][line_name] = round(expired_weights[reg][line_name] + s_imp * us_val * beta, 5)
 
-        active_weights["CA"][line_name] = round(active_weights["CA"][line_name] + w_act_ca, 5)
-        active_weights["ON"][line_name] = round(active_weights["ON"][line_name] + w_act_on, 5)
-        expired_weights["CA"][line_name] = round(expired_weights["CA"][line_name] + w_exp_ca, 5)
-        expired_weights["ON"][line_name] = round(expired_weights["ON"][line_name] + w_exp_on, 5)
-
+        us_ca = us_by_geo["CA"]
+        us_on = us_by_geo["ON"]
         subchannel_audit.append(
             {
                 "opex_line": line_name,
@@ -1045,18 +1081,20 @@ def _load_counter_tariff_empirical_profile(con: duckdb.DuckDBPyConnection) -> di
                 "cimt_us_share_on": round(us_on, 4),
                 "r_remission": r_rem,
                 "beta_pt": beta,
-                "w100_active_ca": round(w_act_ca, 5),
-                "w100_active_on": round(w_act_on, 5),
-                "w100_expired_ca": round(w_exp_ca, 5),
-                "w100_expired_on": round(w_exp_on, 5),
+                "w100_active_ca": round(s_imp * us_ca * (1.0 - r_rem) * beta, 5),
+                "w100_active_on": round(s_imp * us_on * (1.0 - r_rem) * beta, 5),
+                "w100_expired_ca": round(s_imp * us_ca * beta, 5),
+                "w100_expired_on": round(s_imp * us_on * beta, 5),
             }
         )
 
     # CapEx -> Depreciation channel (segregated strictly from Year-1 OpEx: 8716.39 trailers, 8704 <=5t, 8433.20)
     cap = CANADA_COUNTER_TARIFF_CALIBRATION["capex_depreciation_channel"]
-    cap_us_ca = sum(w * cimt_map.get(g, {}).get("CA", 0.72) for g, w in zip(cap["cimt_groups"], cap["cimt_weights"]))
-    cap_us_on = sum(w * cimt_map.get(g, {}).get("ON", 0.75) for g, w in zip(cap["cimt_groups"], cap["cimt_weights"]))
-    for reg, us_c in (("CA", cap_us_ca), ("ON", cap_us_on)):
+    for reg in all_geos:
+        us_c = sum(
+            w * cimt_map.get(g, {}).get(reg, cimt_map.get(g, {}).get("CA", 0.72))
+            for g, w in zip(cap["cimt_groups"], cap["cimt_weights"])
+        )
         w_cap_act = cap["s_imp_taxed"] * us_c * (1.0 - cap["r_remission"]) * cap["beta_pt"]
         w_cap_exp = cap["s_imp_taxed"] * us_c * cap["beta_pt"]
         capex_weights[reg] = {
@@ -3436,8 +3474,11 @@ def _build_boc_forward_rate_path(
     telemetry = {
         "mode": mode,
         "policy_spot_pct": round(policy_spot * 100.0, 2),
+        "policy_spot_date": str(boc["latest"].get("V39079", {}).get("date") or spot_dt_str),
         "prime_spot_pct": round(prime_spot * 100.0, 2),
+        "prime_spot_date": str(boc["latest"].get("V80691311", {}).get("date") or spot_dt_str),
         "bond5_spot_pct": round(bond5_spot * 100.0, 2),
+        "bond5_spot_date": spot_dt_str,
         "bond10_spot_pct": round(bond10_spot * 100.0, 2),
         "raw_f55_pct": round((2.0 * bond10_spot - bond5_spot) * 100.0, 2),
         "neutral_policy_pct": round(neutral_pol * 100.0, 2),
@@ -3448,6 +3489,7 @@ def _build_boc_forward_rate_path(
         "tp_stale_fallback_used": tp_stale,
         "same_date_tp_adj_fwd_5y_pct": round(same_date_tp_adj_5y * 100.0, 3) if same_date_tp_adj_5y is not None else None,
         "target_5y_steady_pct": round((bond5_spot if mode == "spot_hold" else target_5y_blend) * 100.0, 3),
+        "mpr_vintage": str(boc.get("mpr_vintage") or "2026M10"),
         "fad_lag_adjusted": bool(boc.get("fad_lag_adjusted", False)),
     }
 

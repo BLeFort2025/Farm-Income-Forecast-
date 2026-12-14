@@ -23,17 +23,28 @@ export const FarmFamiliesView: React.FC<FarmFamiliesViewProps> = ({ geo, geoName
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    const ctrl = new AbortController();
     setLoading(true);
-    apiGet('/api/farm-families', {
-      geo,
-      year,
-      sector,
-      farm_type: globalSector.farm_type,
-      estimate_type: estimateType,
-      basis,
-    })
+    apiGet(
+      '/api/farm-families',
+      {
+        geo,
+        year,
+        sector,
+        farm_type: globalSector.farm_type,
+        estimate_type: estimateType,
+        basis,
+      },
+      ctrl.signal
+    )
       .then(setData)
-      .finally(() => setLoading(false));
+      .catch((err) => {
+        if (err?.name !== 'AbortError') console.error(err);
+      })
+      .finally(() => {
+        if (!ctrl.signal.aborted) setLoading(false);
+      });
+    return () => ctrl.abort();
   }, [geo, year, sector, globalSector.farm_type, estimateType, basis]);
 
   const byFarmTypeOption = useMemo(() => {

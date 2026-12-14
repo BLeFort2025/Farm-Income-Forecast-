@@ -962,9 +962,10 @@ def _simulate_single_geo(
     is_on = geo == "ON"
     sut_reg = "ON" if is_on else "CA"
     ct_prof = emp["counter_tariff_profile"]
-    ct_line_weights_active = ct_prof["line_exposure_weights"][sut_reg]
-    ct_line_weights_expired = ct_prof["line_exposure_weights_remission_expired"][sut_reg]
-    ct_capex_w = ct_prof.get("capex_depreciation_weights", {}).get(sut_reg, {})
+    ct_reg = geo if geo in ct_prof["line_exposure_weights"] else sut_reg
+    ct_line_weights_active = ct_prof["line_exposure_weights"][ct_reg]
+    ct_line_weights_expired = ct_prof["line_exposure_weights_remission_expired"][ct_reg]
+    ct_capex_w = ct_prof.get("capex_depreciation_weights", {}).get(ct_reg, {})
     sunset_str = str(ct_prof.get("remission_sunset_date") or CANADA_COUNTER_TARIFF_CALIBRATION["remission_sunset_date"])
     sunset_parts = sunset_str.split("-")
     sunset_yr = int(sunset_parts[0]) if len(sunset_parts) >= 1 and sunset_parts[0].isdigit() else 2028
@@ -1480,10 +1481,11 @@ def _compute_farm_type_impacts(
     sut_reg = "ON" if is_on else "CA"
     emp = baseline["empirical_params"]
     ct_prof = emp["counter_tariff_profile"]
+    ct_reg = geo if geo in ct_prof["line_exposure_weights"] else sut_reg
     ct_lines = (
-        ct_prof["line_exposure_weights"][sut_reg]
+        ct_prof["line_exposure_weights"][ct_reg]
         if req.counter_tariff_remission_active
-        else ct_prof["line_exposure_weights_remission_expired"][sut_reg]
+        else ct_prof["line_exposure_weights_remission_expired"][ct_reg]
     )
     feeder_ols = emp["feeder_comovement"][geo]
 
@@ -2527,7 +2529,8 @@ def simulate_forecast(baseline: dict[str, Any], req: ShockRequest) -> dict[str, 
         req_sq_shock = req.model_copy(update=sq_policy_patch)
         req_pure_pol = req.model_copy(update=zero_mkt_patch)
 
-        sim_sq_shock = _apply_basis_scaling(_run_geo_series(baseline, geo, req_sq_shock)["shocked_rows"], req.basis)
+        sq_raw_rows = _run_geo_series(baseline, geo, req_sq_shock)["shocked_rows"]
+        sim_sq_shock = _apply_basis_scaling(sq_raw_rows, req.basis)
         sim_pure_pol = _apply_basis_scaling(_run_geo_series(baseline, geo, req_pure_pol)["shocked_rows"], req.basis)
 
         cum_sq_shock_delta = sum(r["nci"] for r in sim_sq_shock) - cum_nci_base
@@ -2551,7 +2554,6 @@ def simulate_forecast(baseline: dict[str, Any], req: ShockRequest) -> dict[str, 
             mc_p = baseline["mc_params"][geo]
             g_gam_sq = float(baseline["empirical_params"]["ffs_gamma_principal"][geo]["gamma_principal"])
             mq_sq = int(baseline["fcr_2026"][geo if geo != "CA" else "ON"]["through_quarter"])
-            sq_raw_rows = _run_geo_series(baseline, geo, req_sq_shock)["shocked_rows"]
             mc_sq_raw = run_vectorized_monte_carlo(
                 sq_raw_rows, mc_p, geo, n_sims=req.n_sims, seed=42,
                 brm_mc_config=_build_mc_brm_cfg(geo, use_policy=False),
@@ -2676,15 +2678,25 @@ def simulate_forecast(baseline: dict[str, Any], req: ShockRequest) -> dict[str, 
         )
     rate_tel = baseline.get("spot_hold_telemetry") if req.rate_path_mode == "spot_hold" else baseline.get("rate_path_telemetry")
     if rate_tel:
+        cpi_sched = baseline.get("cpi_yoy_schedule") or {}
+        now_yr = int(baseline.get("nowcast_year", 2026))
+        cpi_str = " / ".join(
+            f"{float(cpi_sched.get(y, cpi_sched.get(str(y), 2.0))):.1f}% '{str(y)[-2:]}"
+            for y in range(now_yr, now_yr + 4)
+        )
+        pol_dt = rate_tel.get("policy_spot_date") or "live Valet"
+        mpr_v = rate_tel.get("mpr_vintage") or "latest"
         disclosures.append(
-            f"BoC Rate & CPI Baseline (Prompt 3): Policy {rate_tel['policy_spot_pct']:.2f}% / Prime {rate_tel['prime_spot_pct']:.2f}% (Dec 9, 2026 +25 bps FAD hike; Prime decoupled strictly as Policy + 220 bps); "
-            f"5Y GoC steady target {rate_tel['target_5y_steady_pct']:.2f}% ({req.rate_path_mode}); BoC Oct 2026 MPR CPI (2.9% '26 / 3.1% '27 / 2.2% '28 / 2.0% '29+); "
+            f"BoC Rate & CPI Baseline: Policy {rate_tel['policy_spot_pct']:.2f}% / Prime {rate_tel['prime_spot_pct']:.2f}% "
+            f"(as of {pol_dt}; Prime decoupled strictly as Policy + 220 bps); "
+            f"5Y GoC steady target {rate_tel['target_5y_steady_pct']:.2f}% ({req.rate_path_mode}); "
+            f"BoC MPR ({mpr_v}) CPI ({cpi_str}); "
             f"Years 4–10 nominal drift shrinks toward StatCan KLEMS (36-10-0217-01) + BoC 2.0% CPI."
         )
     if req.canada_counter_tariff_pct > 1e-6:
-        rem_lbl = "Active Dec 2026 Section 3 Remission (25-0466C through Jun 30, 2028)" if req.counter_tariff_remission_active else "Remission Expiry Counterfactual (July 2028, r_i = 0)"
+        rem_lbl = "Active Section 3 Remission (25-0466C through Jun 30, 2028)" if req.counter_tariff_remission_active else "Remission Expiry Counterfactual (July 2028, r_i = 0)"
         disclosures.append(
-            f"Canada Counter-Tariff Scope (Prompt 2 — {rem_lbl}): Live 2024–2025 StatCan CIMT HS-10 U.S. shares × BoC SWP 2026-22/36 B2B pass-through across "
+            f"Canada Counter-Tariff Scope ({rem_lbl}): Live provincial StatCan CIMT HS-10 U.S. import shares (all 10 provinces) × BoC SWP 2026-22/36 B2B pass-through across "
             f"SOR/2026-186 + SOR/2026-187 + SOR/2025-267 (25% global steel backstop). Verified 0% direct surtax on HS Ch. 31 Fertilizer, Ch. 12 Seed, 3808 Pesticides & Ch. 30 Vet; "
             f"Farm trailer/truck CapEx (8716.39 Dec 1 Sch. 7 cliff, 8704 <=5t) flows into Depreciation rather than Year-1 OpEx."
         )

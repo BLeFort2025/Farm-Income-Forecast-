@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -505,6 +506,11 @@ def _load_farm_type_financials(con: duckdb.DuckDBPyConnection) -> int:
         LEFT JOIN dim_revenue_class rc ON r."Revenue class" = rc.revenue_class
         LEFT JOIN cpi_annual c ON TRY_CAST(r."REF_DATE" AS INTEGER) = c.year
         WHERE TRY_CAST(r."REF_DATE" AS INTEGER) IS NOT NULL
+          AND (
+              r."Estimate type" IN ('Average per farm', 'Total estimate')
+              OR (r."Estimate type" = 'Farms reporting' AND r."Estimates" = 'Number of farms')
+          )
+        ORDER BY g.geo_code, year, farm_type_order, revenue_class_order, estimate_type, metric
         """
     )
     return con.execute("SELECT COUNT(*) FROM farm_type_financials").fetchone()[0]
@@ -554,6 +560,7 @@ def _load_farm_type_history_legacy(con: duckdb.DuckDBPyConnection) -> int:
         LEFT JOIN _legacy_metric_map m ON r."Revenues and expenses" = m.raw_metric
         LEFT JOIN cpi_annual c ON TRY_CAST(r."REF_DATE" AS INTEGER) = c.year
         WHERE TRY_CAST(r."REF_DATE" AS INTEGER) IS NOT NULL
+        ORDER BY g.geo_code, year, farm_type_order, metric
         """
     )
     return con.execute("SELECT COUNT(*) FROM farm_type_history_legacy").fetchone()[0]
@@ -912,6 +919,11 @@ def _load_farm_family_income(con: duckdb.DuckDBPyConnection) -> int:
         LEFT JOIN dim_revenue_class rc ON r."Revenue class" = rc.revenue_class
         LEFT JOIN cpi_annual c ON TRY_CAST(r."REF_DATE" AS INTEGER) = c.year
         WHERE TRY_CAST(r."REF_DATE" AS INTEGER) IS NOT NULL
+          AND (
+              r."Estimate type" IN ('Average per farm family', 'Total estimate')
+              OR (r."Estimate type" = 'Farm families reporting' AND r."Estimates" = 'Number of farm families')
+          )
+        ORDER BY g.geo_code, year, sector, farm_type_order, revenue_class_order, estimate_type, metric
         """
     )
     return con.execute("SELECT COUNT(*) FROM farm_family_income").fetchone()[0]
@@ -1941,8 +1953,9 @@ def _load_cimt_trade_marts(con: duckdb.DuckDBPyConnection) -> dict[str, int]:
     cimt_dir = RAW_DIR / "cimt"
     out: dict[str, int] = {}
 
-    # 1. Prompt 2: Exact 2024–2025 CIMT HS-10 Bilateral U.S. Import Shares (CA vs ON)
+    # 1. Prompt 2 + Track C: Dynamic Latest-2-Year CIMT HS-10 Bilateral U.S. Import Shares (CA + All 10 Provinces)
     con.execute("DROP TABLE IF EXISTS cimt_counter_tariff_imports")
+    con.execute("DROP TABLE IF EXISTS cimt_counter_tariff_imports_by_prov")
     con.execute(
         """
         CREATE TABLE cimt_counter_tariff_imports (
@@ -1960,13 +1973,28 @@ def _load_cimt_trade_marts(con: duckdb.DuckDBPyConnection) -> dict[str, int]:
         )
         """
     )
-    imp_files = sorted(str(p).replace("\\", "/") for p in cimt_dir.rglob("ODPFN014_202[45]12N.csv")) if cimt_dir.exists() else []
+    con.execute(
+        """
+        CREATE TABLE cimt_counter_tariff_imports_by_prov (
+            geo_code VARCHAR,
+            channel_group VARCHAR,
+            opex_line VARCHAR,
+            remission_eligible BOOLEAN,
+            statutory_rate_pct DOUBLE,
+            us_share DOUBLE,
+            world_avg_cad DOUBLE,
+            us_avg_cad DOUBLE,
+            n_years INTEGER,
+            PRIMARY KEY (geo_code, channel_group)
+        )
+        """
+    )
+    all_imp_files = sorted(str(p).replace("\\", "/") for p in cimt_dir.rglob("ODPFN014_*12N.csv")) if cimt_dir.exists() else []
+    imp_files = all_imp_files[-2:] if all_imp_files else []
     if imp_files:
         n_imp_yrs = max(1, len(imp_files))
         flist = ", ".join(f"'{f}'" for f in imp_files)
-        con.execute(
-            f"""
-            INSERT INTO cimt_counter_tariff_imports
+        tagged_cte = f"""
             WITH raw AS (
                 SELECT
                     LPAD(TRIM("HS10"), 10, '0') AS hs10,
@@ -2005,6 +2033,11 @@ def _load_cimt_trade_marts(con: duckdb.DuckDBPyConnection) -> dict[str, int]:
                     ctry, prov, val
                 FROM raw
             )
+        """
+        con.execute(
+            f"""
+            INSERT INTO cimt_counter_tariff_imports
+            {tagged_cte}
             SELECT
                 channel_group,
                 CASE
@@ -2036,7 +2069,48 @@ def _load_cimt_trade_marts(con: duckdb.DuckDBPyConnection) -> dict[str, int]:
             GROUP BY 1
             """
         )
+        con.execute(
+            f"""
+            INSERT INTO cimt_counter_tariff_imports_by_prov
+            {tagged_cte},
+            geo_tagged AS (
+                SELECT 'CA' AS geo_code, channel_group, ctry, val FROM tagged WHERE channel_group IS NOT NULL
+                UNION ALL
+                SELECT prov AS geo_code, channel_group, ctry, val FROM tagged
+                WHERE channel_group IS NOT NULL
+                  AND prov IN ('AB','BC','MB','NB','NL','NS','ON','PE','QC','SK')
+            )
+            SELECT
+                geo_code,
+                channel_group,
+                CASE
+                    WHEN channel_group LIKE 'Mach_%' THEN 'Machinery Repairs'
+                    WHEN channel_group LIKE 'Bldg_%' THEN 'Building & Fence Repairs'
+                    WHEN channel_group LIKE 'Cont_%' THEN 'Twine, Wire & Containers'
+                    ELSE 'Machinery CapEx (Depreciation)'
+                END AS opex_line,
+                CASE
+                    WHEN channel_group IN ('Mach_SubA_8433.90_ag','Mach_SubA_8413.91','Mach_SubA_8431_attach','Cont_cartons_4819','Cont_pe_bags_3923.21.90_ag','Cont_glass_7010.90','CapEx_mowers_8433.20') THEN TRUE
+                    ELSE FALSE
+                END AS remission_eligible,
+                CASE
+                    WHEN channel_group IN ('Mach_SubA_8433.90_ag','Mach_SubA_8431_attach','CapEx_mowers_8433.20') THEN 15.0
+                    WHEN channel_group IN ('Mach_SubA_8413.91','Bldg_hardware_wiring','CapEx_trailers_8716.39','CapEx_trucks_8704') THEN 25.0
+                    WHEN channel_group = 'Mach_SubB_tools' THEN 30.0
+                    WHEN channel_group = 'Bldg_lumber_plywood' THEN 37.5
+                    ELSE 50.0
+                END AS statutory_rate_pct,
+                ROUND(SUM(CASE WHEN ctry = 'US' THEN val ELSE 0.0 END) / NULLIF(SUM(val), 0.0), 4) AS us_share,
+                ROUND(SUM(val) / {n_imp_yrs}, 2) AS world_avg_cad,
+                ROUND(SUM(CASE WHEN ctry = 'US' THEN val ELSE 0.0 END) / {n_imp_yrs}, 2) AS us_avg_cad,
+                {n_imp_yrs} AS n_years
+            FROM geo_tagged
+            GROUP BY 1, 2
+            ORDER BY 1, 2
+            """
+        )
     out["cimt_counter_tariff_imports"] = con.execute("SELECT COUNT(*) FROM cimt_counter_tariff_imports").fetchone()[0]
+    out["cimt_counter_tariff_imports_by_prov"] = con.execute("SELECT COUNT(*) FROM cimt_counter_tariff_imports_by_prov").fetchone()[0]
 
     # 2. Prompt 6: 10-Province + Canada × 20-Sector Farm-Gate Raw-Equivalent Bilateral Export Exposure (2023–2025)
     con.execute("DROP TABLE IF EXISTS mart_prov_commodity_exposure")
@@ -2061,7 +2135,8 @@ def _load_cimt_trade_marts(con: duckdb.DuckDBPyConnection) -> dict[str, int]:
         )
         """
     )
-    exp_files = sorted(str(p).replace("\\", "/") for p in cimt_dir.rglob("ODPFN016_202[345]12N.csv")) if cimt_dir.exists() else []
+    all_exp_files = sorted(str(p).replace("\\", "/") for p in cimt_dir.rglob("ODPFN016_*12N.csv")) if cimt_dir.exists() else []
+    exp_files = all_exp_files[-3:] if all_exp_files else []
     if not exp_files:
         out["mart_prov_commodity_exposure"] = 0
         return out
@@ -2669,11 +2744,10 @@ def build_database(omafa_meta: dict[str, Any] | None = None) -> dict[str, int]:
         counts.update(_load_macro_and_trade_tables(con))
         counts.update(_load_cimt_trade_marts(con))
         _write_manifest(con, counts, omafa_meta=omafa_meta)
+        con.execute("CHECKPOINT")
     finally:
         con.close()
 
-    # Atomic swap into place (handles Windows file lock cleanly when server isn't locking it)
-    if DB_PATH.exists():
-        DB_PATH.unlink()
-    tmp_db.rename(DB_PATH)
+    # Atomic swap into place (prevents half-written DB state on crash/restart)
+    os.replace(tmp_db, DB_PATH)
     return counts

@@ -38,24 +38,32 @@ export const DriversView: React.FC<DriversViewProps> = ({ geo, geoName, year, ba
   }, [year, compareTo]);
 
   useEffect(() => {
+    const ctrl = new AbortController();
     setLoading(true);
-    if (!isSectorMode) {
-      apiGet('/api/drivers', { geo, year, compare_to: compareTo, measure, basis, top_n: topN })
-        .then(setData)
-        .finally(() => setLoading(false));
-    } else {
-      apiGet('/api/sector/drivers', {
-        geo,
-        sector_id: sector.id,
-        year,
-        compare_to: compareTo,
-        estimate_type: estimateType,
-        basis,
-        top_n: topN,
+    const req = !isSectorMode
+      ? apiGet('/api/drivers', { geo, year, compare_to: compareTo, measure, basis, top_n: topN }, ctrl.signal)
+      : apiGet(
+          '/api/sector/drivers',
+          {
+            geo,
+            sector_id: sector.id,
+            year,
+            compare_to: compareTo,
+            estimate_type: estimateType,
+            basis,
+            top_n: topN,
+          },
+          ctrl.signal
+        );
+    req
+      .then(setData)
+      .catch((err) => {
+        if (err?.name !== 'AbortError') console.error(err);
       })
-        .then(setData)
-        .finally(() => setLoading(false));
-    }
+      .finally(() => {
+        if (!ctrl.signal.aborted) setLoading(false);
+      });
+    return () => ctrl.abort();
   }, [isSectorMode, geo, sector.id, year, compareTo, measure, estimateType, basis, topN]);
 
   const waterfallOption = useMemo(() => {

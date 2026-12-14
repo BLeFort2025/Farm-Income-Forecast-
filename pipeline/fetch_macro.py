@@ -167,23 +167,38 @@ def fetch_boc_rates(start_date: str = "2000-01-01", force: bool = False) -> dict
         except Exception:
             pass
 
-        # Official BoC Oct 2026 MPR Annual Average CPI Forecast (MPR_2026M10_AARGG_CAN_CPI_YOY)
-        try:
-            mpr_url = f"{BOC_VALET_BASE}/MPR_2026M10_AARGG_CAN_CPI_YOY/json"
-            mpr_obs = client.get(mpr_url).json().get("observations", [])
-            for o in sorted(mpr_obs, key=lambda x: str(x.get("d", ""))):
-                d = o.get("d")
-                raw_v = (o.get("MPR_2026M10_AARGG_CAN_CPI_YOY") or {}).get("v")
-                if d and raw_v not in (None, ""):
-                    mpr_cpi_records.append(
-                        {
-                            "mpr_vintage": "2026M10",
-                            "year": int(d[:4]),
-                            "cpi_yoy_pct": float(raw_v),
-                        }
-                    )
-        except Exception:
-            pass
+        # Dynamically discover latest published BoC MPR Annual Average CPI Forecast (Jan/Apr/Jul/Oct vintages)
+        now_dt = datetime.now(timezone.utc)
+        candidate_vintages: list[str] = []
+        for yr_cand in (now_dt.year, now_dt.year - 1):
+            for mo_cand in (10, 7, 4, 1):
+                if yr_cand == now_dt.year and mo_cand > now_dt.month:
+                    continue
+                candidate_vintages.append(f"{yr_cand}M{mo_cand:02d}")
+        for vint in candidate_vintages:
+            series_id = f"MPR_{vint}_AARGG_CAN_CPI_YOY"
+            try:
+                resp = client.get(f"{BOC_VALET_BASE}/{series_id}/json")
+                if resp.status_code != 200:
+                    continue
+                mpr_obs = resp.json().get("observations", [])
+                parsed = []
+                for o in sorted(mpr_obs, key=lambda x: str(x.get("d", ""))):
+                    d = o.get("d")
+                    raw_v = (o.get(series_id) or {}).get("v")
+                    if d and raw_v not in (None, ""):
+                        parsed.append(
+                            {
+                                "mpr_vintage": vint,
+                                "year": int(d[:4]),
+                                "cpi_yoy_pct": float(raw_v),
+                            }
+                        )
+                if parsed:
+                    mpr_cpi_records.extend(parsed)
+                    break
+            except Exception:
+                continue
 
     payload = {
         "fetched_at": datetime.now(timezone.utc).isoformat(),

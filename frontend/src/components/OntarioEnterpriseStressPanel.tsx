@@ -624,7 +624,7 @@ export const OntarioEnterpriseStressPanel: React.FC<Props> = ({ macroShocks }) =
                   </div>
                 </div>
                 {result?.app_active && (
-                  <span className="ml-auto px-2 py-0.5 rounded bg-[#2D6A4F]/10 text-[#2D6A4F] text-[11px] font-display font-bold tabular-nums">
+                  <span className="ml-auto px-2 py-0.5 rounded bg-[#334B58]/10 text-[#334B58] text-[11px] font-display font-bold tabular-nums">
                     APP Ceiling: {fmtWhole(result.app_eligible_principal_whole || 0)} · Whole-Farm Savings:{' '}
                     {fmtWhole(result.app_whole_farm_savings || 0, true)}
                   </span>

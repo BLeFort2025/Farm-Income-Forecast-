@@ -1,26 +1,23 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import * as echarts from 'echarts';
 import {
   TrendingUp,
   SlidersHorizontal,
   Download,
   RotateCcw,
   ShieldCheck,
-  AlertTriangle,
-  ChevronDown,
-  ChevronUp,
-  Activity,
   Globe2,
   Landmark,
   Flame,
-  Info,
 } from 'lucide-react';
+import type { EChartsCoreOption } from '../utils/echartsSetup';
 import { DollarBasis } from '../types/api';
 import { apiGet, apiPostJson } from '../utils/api';
 import { EChart } from '../components/EChart';
 import { KpiCard } from '../components/KpiCard';
 import { MetricExplainer } from '../components/MetricExplainer';
 import { OntarioEnterpriseStressPanel } from '../components/OntarioEnterpriseStressPanel';
+import { ForecastMarketsBar } from '../components/ForecastMarketsBar';
+import { ForecastValidationDrawer } from '../components/ForecastValidationDrawer';
 import { formatCurrency, formatPercent, OFA_COLORS } from '../utils/format';
 import { INCOME_AND_CORE_MEASURES } from '../utils/metricDefinitions';
 
@@ -133,6 +130,7 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
   const [showMarkets, setShowMarkets] = useState<boolean>(true);
   const [showValidation, setShowValidation] = useState<boolean>(false);
   const [activePolicyExplainer, setActivePolicyExplainer] = useState<'none' | 'agristability_85' | 'app_350k'>('none');
+  const [isDraggingSlider, setIsDraggingSlider] = useState<boolean>(false);
 
   const [presets, setPresets] = useState<{ prospective: any[]; historical_counterfactuals: any[] }>({
     prospective: [],
@@ -144,9 +142,23 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    apiGet<any>('/api/forecast/presets').then(setPresets).catch(() => {});
-    apiGet<any>('/api/forecast/markets').then(setMarkets).catch(() => {});
+    const ctrl = new AbortController();
+    apiGet<any>('/api/forecast/presets', undefined, ctrl.signal).then(setPresets).catch(() => {});
+    apiGet<any>('/api/forecast/markets', undefined, ctrl.signal).then(setMarkets).catch(() => {});
+    return () => ctrl.abort();
   }, []);
+
+  // Release slider-drag MC deferral cleanly on pointerup / pointercancel anywhere in window
+  useEffect(() => {
+    if (!isDraggingSlider) return;
+    const finishDrag = () => setIsDraggingSlider(false);
+    window.addEventListener('pointerup', finishDrag);
+    window.addEventListener('pointercancel', finishDrag);
+    return () => {
+      window.removeEventListener('pointerup', finishDrag);
+      window.removeEventListener('pointercancel', finishDrag);
+    };
+  }, [isDraggingSlider]);
 
   // Keep drillTab valid when switching geo
   useEffect(() => {
@@ -154,9 +166,10 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
     if (drillTab === 'counties' && geo !== 'ON') setDrillTab('farm_types');
   }, [geo, drillTab]);
 
-  // Debounced real-time simulation call (<40 ms server latency)
+  // Debounced real-time simulation: fast deterministic path while dragging sliders, full 1,000-path MC on release
   useEffect(() => {
     const ctrl = new AbortController();
+    const delayMs = isDraggingSlider ? 40 : 140;
     const timer = window.setTimeout(() => {
       setLoading(true);
       apiPostJson<any>(
@@ -165,7 +178,7 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
           ...params,
           geo,
           basis,
-          include_mc: true,
+          include_mc: !isDraggingSlider,
           n_sims: 1000,
         },
         ctrl.signal
@@ -178,12 +191,12 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
           if (err.name !== 'AbortError') setError(err.message);
         })
         .finally(() => setLoading(false));
-    }, 140);
+    }, delayMs);
     return () => {
       window.clearTimeout(timer);
       ctrl.abort();
     };
-  }, [geo, basis, params]);
+  }, [geo, basis, params, isDraggingSlider]);
 
   const updateParam = <K extends keyof ShockParamsState>(key: K, val: ShockParamsState[K]) => {
     setActivePresetId('custom');
@@ -261,7 +274,7 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
   // =========================================================================
   // CHART 1: Historical + Baseline vs Shocked Fan & Trajectory (Custom SVG Polygon)
   // =========================================================================
-  const trajectoryOption = useMemo<echarts.EChartsCoreOption>(() => {
+  const trajectoryOption = useMemo<EChartsCoreOption>(() => {
     if (!data) return {};
     const hist = (data.historical || []).filter((r: any) => r.year >= 2018);
     const base = data.baseline_series || [];
@@ -343,7 +356,7 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
     });
 
     const isPurePolicy = Boolean(data.is_policy_reform_active && data.is_zero_market_shock);
-    const activeLineColor = isPurePolicy ? '#2D6A4F' : OFA_COLORS.crimson;
+    const activeLineColor = isPurePolicy ? OFA_COLORS.tulip : OFA_COLORS.crimson;
     const activeLineName = isPurePolicy
       ? 'Policy Reform Trajectory'
       : data.is_policy_reform_active
@@ -357,12 +370,12 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
         isZero
           ? 'rgba(51, 75, 88, 0.11)'
           : isPurePolicy
-          ? 'rgba(45, 106, 79, 0.10)'
+          ? 'rgba(236, 168, 66, 0.14)'
           : 'rgba(215, 24, 42, 0.10)',
         isZero
           ? 'rgba(51, 75, 88, 0.28)'
           : isPurePolicy
-          ? 'rgba(45, 106, 79, 0.30)'
+          ? 'rgba(236, 168, 66, 0.36)'
           : 'rgba(215, 24, 42, 0.28)'
       ),
       buildBandSeries(
@@ -371,12 +384,12 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
         isZero
           ? 'rgba(51, 75, 88, 0.18)'
           : isPurePolicy
-          ? 'rgba(45, 106, 79, 0.18)'
+          ? 'rgba(236, 168, 66, 0.24)'
           : 'rgba(215, 24, 42, 0.17)',
         isZero
           ? 'rgba(51, 75, 88, 0.52)'
           : isPurePolicy
-          ? 'rgba(45, 106, 79, 0.52)'
+          ? 'rgba(236, 168, 66, 0.62)'
           : 'rgba(215, 24, 42, 0.50)'
       ),
       {
@@ -463,12 +476,12 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
         },
       },
       legend: {
-        bottom: 0,
+        bottom: 2,
         textStyle: { fontSize: 11, color: '#334B58' },
         itemWidth: 14,
         itemHeight: 8,
       },
-      grid: { top: 20, left: 68, right: 24, bottom: 44 },
+      grid: { top: 20, left: 68, right: 24, bottom: 64 },
       xAxis: {
         type: 'category',
         data: years,
@@ -493,7 +506,7 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
   // =========================================================================
   // CHART 2: 100%-Reconciled Shock Attribution Waterfall
   // =========================================================================
-  const waterfallOption = useMemo<echarts.EChartsCoreOption>(() => {
+  const waterfallOption = useMemo<EChartsCoreOption>(() => {
     if (!data?.waterfall?.length) return {};
     // Keep start total, non-zero deltas, and end total
     const raw: any[] = data.waterfall;
@@ -552,7 +565,7 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
         const color = isBrmOrCop
           ? OFA_COLORS.tulip
           : val >= 0
-          ? '#2D6A4F'
+          ? OFA_COLORS.bluewood
           : OFA_COLORS.crimson;
         barData.push({
           value: Math.abs(val),
@@ -622,7 +635,7 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
   // =========================================================================
   // CHART 3: Deterministic FFSC Solvency (DSCR) & Empirical P(DSCR < 1.10x)
   // =========================================================================
-  const solvencyOption = useMemo<echarts.EChartsCoreOption>(() => {
+  const solvencyOption = useMemo<EChartsCoreOption>(() => {
     if (!data?.baseline_series?.length) return {};
     const yrs = data.baseline_series.map((r: any) => String(r.year));
     const dscrBase = data.baseline_series.map((r: any) => r.dscr);
@@ -750,7 +763,7 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
   // =========================================================================
   // CHART 4: Drill-Down (14 Farm Types / 10 Provinces / Top Ontario Counties)
   // =========================================================================
-  const drillChartOption = useMemo<echarts.EChartsCoreOption>(() => {
+  const drillChartOption = useMemo<EChartsCoreOption>(() => {
     if (!data) return {};
     const isZero = Boolean(data.is_zero_shock);
 
@@ -1013,7 +1026,7 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
                   ? OFA_COLORS.bluewood
                   : r.noi_delta < 0
                   ? OFA_COLORS.crimson
-                  : '#2D6A4F',
+                  : OFA_COLORS.bluewood,
                 borderRadius: val < 0 ? [3, 0, 0, 3] : [0, 3, 3, 0],
               },
             };
@@ -1034,6 +1047,18 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
   const kpis = data?.kpis;
   const boc = data?.boc_latest || markets?.boc_rates || {};
   const agWage = data?.wages_context?.Agriculture;
+  const firstForecastYr = typeof data?.baseline_series?.[0]?.year === 'number' ? data.baseline_series[0].year : 2026;
+  const nowcastYr = params.anchor_mode === 'historical_2025_counterfactual' ? firstForecastYr + 1 : firstForecastYr;
+  const lastActualYr = nowcastYr - 1;
+  const nextProspectiveYr = nowcastYr + 1;
+  const startYr = params.anchor_mode === 'historical_2025_counterfactual' ? lastActualYr : nowcastYr;
+  const rateTel = data?.rate_path_telemetry;
+  const cpiSched = data?.cpi_yoy_schedule || {};
+  const cpiSummaryStr = [nowcastYr, nowcastYr + 1, nowcastYr + 2]
+    .map((y) => cpiSched[y] ?? cpiSched[String(y)])
+    .filter((v) => v != null)
+    .map((v) => `${Number(v).toFixed(1)}%`)
+    .join(' / ');
 
   return (
     <div className="space-y-6">
@@ -1053,14 +1078,16 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
               }`}
             >
               {params.anchor_mode === 'historical_2025_counterfactual'
-                ? '2025 Historical Counterfactual Mode'
-                : `2026 Nowcast + ${params.horizon}-Yr Prospective Horizon`}
+                ? `${lastActualYr} Historical Counterfactual Mode`
+                : `${nowcastYr} Nowcast + ${params.horizon}-Yr Prospective Horizon`}
             </span>
           </div>
           <h1 className="font-display font-extrabold text-xl text-[#1A242B]">
             {data?.is_zero_shock
               ? `${geoName} Farm Income Baseline: ${formatCurrency(kpis?.nowcast_2026_nci, { prose: true })} ${
-                  params.anchor_mode === 'historical_2025_counterfactual' ? 'Net Cash Income in 2025' : 'Projected Net Cash Income in 2026'
+                  params.anchor_mode === 'historical_2025_counterfactual'
+                    ? `Net Cash Income in ${lastActualYr}`
+                    : `Projected Net Cash Income in ${nowcastYr}`
                 }`
               : data?.is_policy_reform_active && data?.is_zero_market_shock
               ? `${geoName} BRM Policy Reform (${params.horizon}-Yr Cumulative): ${formatCurrency(kpis?.cum_nci_delta, {
@@ -1097,7 +1124,7 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
                 params.horizon === 5 ? 'bg-[#334B58] text-white' : 'text-[#334B58] hover:bg-[#EDE6DE]/60'
               }`}
             >
-              {params.anchor_mode === 'historical_2025_counterfactual' ? '5-Yr (2025–2029)' : '5-Yr (2026–2030)'}
+              5-Yr ({startYr}–{startYr + 4})
             </button>
             <button
               onClick={() => setParams((p) => ({ ...p, horizon: 10 }))}
@@ -1105,7 +1132,7 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
                 params.horizon === 10 ? 'bg-[#334B58] text-white' : 'text-[#334B58] hover:bg-[#EDE6DE]/60'
               }`}
             >
-              {params.anchor_mode === 'historical_2025_counterfactual' ? '10-Yr (2025–2034)' : '10-Yr (2026–2035)'}
+              10-Yr ({startYr}–{startYr + 9})
             </button>
           </div>
 
@@ -1137,17 +1164,21 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
       {kpis && (
         <div className={`grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 transition-opacity ${loading ? 'opacity-70' : 'opacity-100'}`}>
           <KpiCard
-            label={params.anchor_mode === 'historical_2025_counterfactual' ? '2025 Baseline Anchor NCI' : '2026 Empirical Nowcast NCI'}
+            label={
+              params.anchor_mode === 'historical_2025_counterfactual'
+                ? `${lastActualYr} Baseline Anchor NCI`
+                : `${nowcastYr} Empirical Nowcast NCI`
+            }
             value={kpis.nowcast_2026_nci}
             accent="bluewood"
             subtitle={
               params.anchor_mode === 'historical_2025_counterfactual'
                 ? data?.aafc_benchmark
                   ? `AAFC 2025 Benchmark: ${formatCurrency(data.aafc_benchmark.nci_2025_cad)}`
-                  : `2025 RNI: ${formatCurrency(kpis.nowcast_2026_rni)}`
+                  : `${lastActualYr} RNI: ${formatCurrency(kpis.nowcast_2026_rni)}`
                 : data?.aafc_benchmark
                 ? `AAFC Pre-Shock (Dec 2025): ${formatCurrency(data.aafc_benchmark.nci_2026_cad)}`
-                : `2026 RNI: ${formatCurrency(kpis.nowcast_2026_rni)}`
+                : `${nowcastYr} RNI: ${formatCurrency(kpis.nowcast_2026_rni)}`
             }
           />
           <KpiCard
@@ -1199,99 +1230,15 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
       )}
 
       {/* Live Official Macro Rates + Optional USD-Normalized CBOT/CME Futures Bar */}
-      <div className="bg-white rounded-xl border border-[#E2DBD2] overflow-hidden">
-        <button
-          onClick={() => setShowMarkets((s) => !s)}
-          className="w-full px-4 py-2.5 bg-[#FAF8F5] flex items-center justify-between text-xs font-display font-bold text-[#334B58] hover:bg-[#EDE6DE]/60"
-        >
-          <span className="inline-flex items-center gap-2">
-            <Activity className="w-4 h-4 text-[#D7182A]" />
-            Live Macro Anchors (Bank of Canada Valet, StatCan LFS Wages, World Bank Pink Sheet &amp; Optional CBOT/CME Futures)
-          </span>
-          {showMarkets ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-        </button>
-
-        {showMarkets && (
-          <div className="p-4 space-y-3 border-t border-[#EDE6DE]">
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs tabular-nums">
-              {[
-                {
-                  lbl: 'BoC Policy Rate',
-                  val: boc.V39079 ? `${boc.V39079.value.toFixed(2)}%` : '—',
-                  sub: data?.rate_path_telemetry?.fad_lag_adjusted
-                    ? 'Dec 9, 2026 FAD (+25 bps)'
-                    : boc.V39079?.date || '',
-                },
-                {
-                  lbl: 'Chartered Prime',
-                  val: boc.V80691311 ? `${boc.V80691311.value.toFixed(2)}%` : '—',
-                  sub: data?.rate_path_telemetry?.fad_lag_adjusted
-                    ? 'Policy + 220 bps (Eff. Dec 10)'
-                    : boc.V80691311?.date || '',
-                },
-                {
-                  lbl: '5Y GoC Bond',
-                  val: boc['BD.CDN.5YR.DQ.YLD'] ? `${boc['BD.CDN.5YR.DQ.YLD'].value.toFixed(2)}%` : '—',
-                  sub: data?.rate_path_telemetry?.target_5y_steady_pct
-                    ? `Steady ${data.rate_path_telemetry.target_5y_steady_pct.toFixed(2)}% · ${boc['BD.CDN.5YR.DQ.YLD']?.date || ''}`
-                    : boc['BD.CDN.5YR.DQ.YLD']?.date || '',
-                },
-                { lbl: 'USD / CAD Spot', val: boc.FXUSDCAD ? boc.FXUSDCAD.value.toFixed(4) : '—', sub: boc.FXUSDCAD?.date || '' },
-                {
-                  lbl: `${geoName} Ag Wage`,
-                  val: agWage ? `$${agWage.hourly_cad_2026.toFixed(2)}/hr` : '—',
-                  sub: agWage?.yoy_pct != null ? `${agWage.yoy_pct >= 0 ? '+' : ''}${agWage.yoy_pct}% YoY (LFS)` : 'StatCan LFS',
-                },
-                ...(markets?.world_bank || [])
-                  .filter((w: any) => w.commodity.includes('Urea'))
-                  .slice(0, 1)
-                  .map((w: any) => ({
-                    lbl: 'World Urea (Pink Sheet)',
-                    val: `$${Math.round(w.price_usd)}/t`,
-                    sub: `${w.yoy_pct >= 0 ? '+' : ''}${w.yoy_pct}% YoY · ${w.ref_date.slice(0, 7)}`,
-                  })),
-              ].map((m) => (
-                <div key={m.lbl} className="bg-[#FAF8F5] border border-[#EDE6DE] rounded-lg px-3 py-2">
-                  <div className="text-[10px] font-display font-bold uppercase text-[#5B6B76]">{m.lbl}</div>
-                  <div className="text-sm font-display font-extrabold text-[#1A242B] mt-0.5">{m.val}</div>
-                  <div className="text-[10px] text-[#64748B]">{m.sub}</div>
-                </div>
-              ))}
-            </div>
-
-            {markets?.futures?.length > 0 && (
-              <div>
-                <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
-                  <span className="text-[10px] font-display font-bold uppercase tracking-wider text-[#5B6B76]">
-                    Optional CBOT / CME / NYMEX Commodity Futures (USD-Normalized — USX Cents Automatically Converted)
-                  </span>
-                  <span className="text-[10px] text-[#64748B]">Source: Yahoo Finance Market Snapshot</span>
-                </div>
-                <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2 text-[11px] tabular-nums">
-                  {markets.futures.map((f: any) => (
-                    <div key={f.symbol} className="border border-[#EDE6DE] rounded-md px-2.5 py-1.5 bg-white">
-                      <div className="font-display font-bold text-[#334B58] truncate" title={f.name}>
-                        {f.name
-                          .replace(/CBOT |CME |NYMEX /g, '')
-                          .replace('ULSD Diesel / Heating Oil', 'ULSD Diesel')
-                          .replace(' Futures', '')}
-                      </div>
-                      <div className="font-display font-extrabold text-[#1A242B] mt-0.5">
-                        ${Number(f.price_usd).toFixed(2)}{' '}
-                        <span className="text-[10px] font-normal text-[#64748B]">{f.unit.replace('USD/', '/')}</span>
-                      </div>
-                      <div className={`text-[10px] font-semibold ${f.pct_change_1y >= 0 ? 'text-[#2D6A4F]' : 'text-[#D7182A]'}`}>
-                        {f.pct_change_1y >= 0 ? '+' : ''}
-                        {f.pct_change_1y}% 1Y
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
+      <ForecastMarketsBar
+        geoName={geoName}
+        showMarkets={showMarkets}
+        onToggle={() => setShowMarkets((s) => !s)}
+        boc={boc}
+        rateTelemetry={rateTel}
+        agWage={agWage}
+        markets={markets}
+      />
 
       {/* Main Split Stage: Interactive Shock Controls (Left) + Core Charts (Right) */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
@@ -1303,7 +1250,7 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
               Real-Time Shock &amp; Policy Controls
             </div>
             <span className="text-[10px] uppercase tracking-wider bg-white/15 px-2 py-0.5 rounded font-semibold">
-              Live Sync
+              {isDraggingSlider ? 'Fast Preview' : 'Live Sync'}
             </span>
           </div>
 
@@ -1314,7 +1261,7 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
                 <div className="flex items-center gap-1.5">
                   <ShieldCheck className="w-4 h-4 text-[#D7182A]" />
                   <span className="text-[11px] font-display font-bold uppercase tracking-wider text-[#1A242B]">
-                    BRM Policy Reforms (2027+)
+                    BRM Policy Reforms ({nextProspectiveYr}+)
                   </span>
                 </div>
                 {isPolicyActiveUi ? (
@@ -1427,7 +1374,7 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
             {/* Temporal-Safe Scenario Presets */}
             <div className="space-y-2">
               <div className="text-[11px] font-display font-bold uppercase tracking-wider text-[#5B6B76]">
-                Prospective Q4 2026 / 2027+ Scenarios
+                Prospective {nowcastYr} / {nextProspectiveYr}+ Scenarios
               </div>
               <div className="grid grid-cols-1 gap-1.5">
                 {presets.prospective.map((p) => (
@@ -1449,7 +1396,7 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
               {presets.historical_counterfactuals.length > 0 && (
                 <div className="pt-2 border-t border-[#EDE6DE]">
                   <div className="text-[11px] font-display font-bold uppercase tracking-wider text-[#7A4B00] mb-1.5">
-                    2025 Historical Counterfactual Benchmarks (Zero Double-Counting)
+                    {lastActualYr} Historical Counterfactual Benchmarks (Zero Double-Counting)
                   </div>
                   <div className="grid grid-cols-1 gap-1.5">
                     {presets.historical_counterfactuals.map((p) => (
@@ -1509,7 +1456,7 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
                           <span className="font-medium text-[#1A242B]">{s.label}</span>
                           <span
                             className={`font-display font-bold tabular-nums ${
-                              params[s.k] > 0 ? 'text-[#D7182A]' : params[s.k] < 0 ? 'text-[#2D6A4F]' : 'text-[#64748B]'
+                              params[s.k] > 0 ? 'text-[#D7182A]' : params[s.k] < 0 ? 'text-[#334B58]' : 'text-[#64748B]'
                             }`}
                           >
                             {params[s.k] > 0 ? `+${params[s.k]}` : params[s.k]}%
@@ -1521,6 +1468,7 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
                           max={s.max}
                           step={1}
                           value={params[s.k]}
+                          onPointerDown={() => setIsDraggingSlider(true)}
                           onChange={(e) => updateParam(s.k, Number(e.target.value))}
                           className="w-full accent-[#D7182A] h-1.5 cursor-pointer"
                         />
@@ -1544,7 +1492,7 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
                           <span className="font-medium text-[#1A242B]">{s.label}</span>
                           <span
                             className={`font-display font-bold tabular-nums ${
-                              params[s.k] > 0 ? 'text-[#D7182A]' : params[s.k] < 0 ? 'text-[#2D6A4F]' : 'text-[#64748B]'
+                              params[s.k] > 0 ? 'text-[#D7182A]' : params[s.k] < 0 ? 'text-[#334B58]' : 'text-[#64748B]'
                             }`}
                           >
                             {params[s.k] > 0 ? `+${params[s.k]}` : params[s.k]}%
@@ -1556,6 +1504,7 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
                           max={s.max}
                           step={1}
                           value={params[s.k]}
+                          onPointerDown={() => setIsDraggingSlider(true)}
                           onChange={(e) => updateParam(s.k, Number(e.target.value))}
                           className="w-full accent-[#D7182A] h-1.5 cursor-pointer"
                         />
@@ -1628,7 +1577,7 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
                           <span className="font-medium text-[#1A242B]">{s.label}</span>
                           <span
                             className={`font-display font-bold tabular-nums ${
-                              params[s.k] < 0 ? 'text-[#D7182A]' : params[s.k] > 0 ? 'text-[#2D6A4F]' : 'text-[#64748B]'
+                              params[s.k] < 0 ? 'text-[#D7182A]' : params[s.k] > 0 ? 'text-[#334B58]' : 'text-[#64748B]'
                             }`}
                           >
                             {params[s.k] > 0 ? `+${params[s.k]}` : params[s.k]}%
@@ -1640,6 +1589,7 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
                           max={s.max}
                           step={1}
                           value={params[s.k]}
+                          onPointerDown={() => setIsDraggingSlider(true)}
                           onChange={(e) => updateParam(s.k, Number(e.target.value))}
                           className="w-full accent-[#D7182A] h-1.5 cursor-pointer"
                         />
@@ -1669,6 +1619,7 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
                         max={500}
                         step={25}
                         value={params.interest_rate_bps}
+                        onPointerDown={() => setIsDraggingSlider(true)}
                         onChange={(e) => updateParam('interest_rate_bps', Number(e.target.value))}
                         className="w-full accent-[#D7182A] h-1.5 cursor-pointer"
                       />
@@ -1725,6 +1676,7 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
                             max={500}
                             step={25}
                             value={params.bond_5y_bps}
+                            onPointerDown={() => setIsDraggingSlider(true)}
                             onChange={(e) => updateParam('bond_5y_bps', Number(e.target.value))}
                             className="w-full accent-[#334B58] h-1.5 cursor-pointer"
                           />
@@ -1749,6 +1701,7 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
                         max={25}
                         step={1}
                         value={params.fx_usdcad_pct}
+                        onPointerDown={() => setIsDraggingSlider(true)}
                         onChange={(e) => updateParam('fx_usdcad_pct', Number(e.target.value))}
                         className="w-full accent-[#334B58] h-1.5 cursor-pointer"
                       />
@@ -1784,7 +1737,10 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
                         </button>
                       </div>
                       <div className="text-[10px] text-[#5B6B76] leading-snug">
-                        Anchored to Dec 9, 2026 BoC Policy (2.75%), decoupled Prime (Policy + 220 bps = 4.95%), BoC Oct 2026 MPR CPI (2.9% / 3.1% / 2.2% → 2.0%) &amp; KLEMS productivity steady-state shrinkage (Yrs 4–10).
+                        Anchored to {rateTel?.policy_spot_date || boc.V39079?.date || 'latest'} BoC Policy (
+                        {boc.V39079 ? `${Number(boc.V39079.value).toFixed(2)}%` : '—'}), decoupled Prime (Policy + 220 bps ={' '}
+                        {boc.V80691311 ? `${Number(boc.V80691311.value).toFixed(2)}%` : '—'}), BoC{' '}
+                        {rateTel?.mpr_vintage || 'MPR'} CPI ({cpiSummaryStr || '2.0%'} → 2.0%) &amp; KLEMS productivity steady-state shrinkage (Yrs 4–10).
                       </div>
                     </div>
 
@@ -1799,7 +1755,7 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
                               : 'bg-[#FAF8F5] text-[#334B58] border-[#EDE6DE]'
                           }`}
                         >
-                          2027+ Prospective
+                          {nextProspectiveYr}+ Prospective
                         </button>
                         <button
                           onClick={() => updateParam('shock_start_offset', 0)}
@@ -1940,7 +1896,7 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
                       </div>
                       <div>
                         <div className="text-[10px] font-display font-bold text-[#5B6B76] mb-1">
-                          2027+ Counterfactual Baseline
+                          {nextProspectiveYr}+ Counterfactual Baseline
                         </div>
                         <div className="grid grid-cols-2 gap-1 text-[10px]">
                           <button
@@ -1952,7 +1908,7 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
                                 : 'bg-white text-[#334B58] border-[#D8D0C5]'
                             }`}
                           >
-                            2027+ AMPA $100k
+                            {nextProspectiveYr}+ AMPA $100k
                           </button>
                           <button
                             type="button"
@@ -2146,7 +2102,7 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
                       <div className="text-[10px] font-display font-bold uppercase text-[#5B6B76]">
                         2. Pure Policy Reform ({pi.horizon}Y)
                       </div>
-                      <div className="text-base font-display font-extrabold text-[#2D6A4F] mt-0.5">
+                      <div className="text-base font-display font-extrabold text-[#334B58] mt-0.5">
                         {formatCurrency(cum.pure_policy_reform_delta, { signed: true })}
                       </div>
                       <div className="text-[10px] text-[#64748B] mt-0.5">
@@ -2160,7 +2116,7 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
                       </div>
                       <div
                         className={`text-base font-display font-extrabold mt-0.5 ${
-                          cum.combined_delta < 0 ? 'text-[#D7182A]' : 'text-[#2D6A4F]'
+                          cum.combined_delta < 0 ? 'text-[#D7182A]' : 'text-[#334B58]'
                         }`}
                       >
                         {formatCurrency(cum.combined_delta, { signed: true })}
@@ -2172,8 +2128,8 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
                       </div>
                     </div>
 
-                    <div className="rounded-lg border border-[#2D6A4F]/30 bg-[#2D6A4F]/5 p-3">
-                      <div className="text-[10px] font-display font-bold uppercase text-[#2D6A4F]">
+                    <div className="rounded-lg border border-[#ECA842]/50 bg-[#ECA842]/12 p-3">
+                      <div className="text-[10px] font-display font-bold uppercase text-[#7A4B00]">
                         4. Net Policy Shield ({pi.horizon}Y)
                       </div>
                       <div className="text-base font-display font-extrabold text-[#1A242B] mt-0.5">
@@ -2183,14 +2139,14 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
                         {hasShock ? (
                           <>
                             Shock Synergy:{' '}
-                            <strong className={cum.interaction_synergy >= 0 ? 'text-[#2D6A4F]' : 'text-[#D7182A]'}>
+                            <strong className={cum.interaction_synergy >= 0 ? 'text-[#334B58]' : 'text-[#D7182A]'}>
                               {formatCurrency(cum.interaction_synergy, { signed: true })}
                             </strong>
                           </>
                         ) : (
                           <>
                             P10 Tail Lift ({foc.mc_p10_year || pi.focus_year}):{' '}
-                            <strong className="text-[#2D6A4F]">
+                            <strong className="text-[#334B58]">
                               {formatCurrency(foc.mc_p10_nci_lift, { signed: true })}
                             </strong>
                           </>
@@ -2247,7 +2203,11 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
                     <div className="bg-[#FAF8F5] rounded-lg px-3 py-2 border border-[#EDE6DE]">
                       <div className="flex items-center justify-between">
                         <span className="font-display font-bold text-[#334B58]">Producer Net Benefit ({fc.focus_year})</span>
-                        <strong className="font-display text-[#2D6A4F]">
+                        <strong
+                          className={`font-display ${
+                            af.producer_total_net_accrual < 0 ? 'text-[#D7182A]' : 'text-[#334B58]'
+                          }`}
+                        >
                           {formatCurrency(af.producer_total_net_accrual, { signed: true })}
                         </strong>
                       </div>
@@ -2271,8 +2231,8 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
                 </h2>
                 <p className="text-xs text-[#5B6B76]">
                   {params.anchor_mode === 'historical_2025_counterfactual'
-                    ? `StatCan 2018–2024 actuals anchored to exact 2025 StatCan baseline and ${params.horizon}-year probabilistic counterfactual paths (1,000 correlated simulations).`
-                    : `StatCan 2018–2025 actuals stitched seamlessly to 2026 empirical nowcast and ${params.horizon}-year probabilistic paths (1,000 correlated simulations).`}
+                    ? `StatCan 2018–${lastActualYr - 1} actuals anchored to exact ${lastActualYr} StatCan baseline and ${params.horizon}-year probabilistic counterfactual paths (1,000 correlated simulations).`
+                    : `StatCan 2018–${lastActualYr} actuals stitched seamlessly to ${nowcastYr} empirical nowcast and ${params.horizon}-year probabilistic paths (1,000 correlated simulations).`}
                 </p>
               </div>
               <div className="inline-flex flex-nowrap shrink-0 gap-1 bg-[#FAF8F5] p-1 rounded-lg border border-[#EDE6DE]">
@@ -2305,7 +2265,7 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
             <div className="bg-white rounded-xl border border-[#E2DBD2] p-5 shadow-[0_1px_4px_rgba(26,36,43,0.04)]">
               <h3 className="font-display font-bold text-sm text-[#1A242B]">
-                100%-Reconciled Shock Attribution Bridge ({data?.focus_year || 2027})
+                100%-Reconciled Shock Attribution Bridge ({data?.focus_year || nextProspectiveYr})
               </h3>
               <p className="text-[11px] text-[#5B6B76] mb-2">
                 Exact StatCan accounting bridge from Baseline NCI to Shocked NCI (zero unexplained residual).
@@ -2427,171 +2387,12 @@ export const ForecastView: React.FC<Props> = ({ geo, geoName, basis }) => {
       />
 
       {/* Expandable Model Validation, OOS Backtest & Trade Exposure Transparency Drawer */}
-      <div className="bg-white rounded-xl border border-[#E2DBD2] overflow-hidden">
-        <button
-          onClick={() => setShowValidation((s) => !s)}
-          className="w-full px-5 py-3 bg-[#FAF8F5] flex items-center justify-between text-xs font-display font-bold text-[#334B58] hover:bg-[#EDE6DE]/60"
-        >
-          <span className="inline-flex items-center gap-2">
-            <Info className="w-4 h-4 text-[#ECA842]" />
-            Empirical Validation (2014–2025 Out-of-Sample Backtest), Live Provincial U.S. Trade Context &amp; Disclosures
-          </span>
-          {showValidation ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-        </button>
-
-        {showValidation && data && (
-          <div className="p-5 border-t border-[#EDE6DE] grid grid-cols-1 lg:grid-cols-2 gap-5 text-xs">
-            <div className="space-y-2.5">
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="font-display font-bold text-[#1A242B]">
-                  Live Expanding-Window {data.validation?.window || '2014–2025'} Out-of-Sample Accuracy
-                </div>
-                {data.validation?.is_live_computed && (
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-display font-bold uppercase bg-[#334B58]/10 text-[#334B58]">
-                    Live Computed ({data.validation.n_years}-Yr Window)
-                  </span>
-                )}
-              </div>
-              <div className="grid grid-cols-2 gap-2 tabular-nums">
-                <div className="bg-[#FAF8F5] border border-[#EDE6DE] rounded p-2.5">
-                  <div className="text-[10px] uppercase text-[#5B6B76] font-bold">Canada OpEx Nowcast (Selected)</div>
-                  <div className="text-base font-display font-extrabold text-[#334B58]">
-                    {data.validation?.opex_nowcast_oos_mape?.CA_BU_ProvSum_Disc_DecBoC?.toFixed(2) ?? '—'}% MAPE
-                  </div>
-                  <div className="text-[11px] text-[#64748B]">
-                    vs. {data.validation?.opex_nowcast_oos_mape?.CA_TopDown_FIPI_Naive?.toFixed(2) ?? '—'}% naive Top-Down FIPI (beats TD{' '}
-                    {data.validation?.opex_nowcast_oos_mape?.bu_beats_top_down_count ?? '—'}/10 prov.)
-                  </div>
-                </div>
-                <div className="bg-[#FAF8F5] border border-[#EDE6DE] rounded p-2.5">
-                  <div className="text-[10px] uppercase text-[#5B6B76] font-bold">2-Factor ARDL Interest</div>
-                  <div className="text-base font-display font-extrabold text-[#334B58]">
-                    {data.validation?.interest_2f_ardl_oos_mape?.CA_DecBoC?.toFixed(2) ?? '—'}% MAPE
-                  </div>
-                  <div className="text-[11px] text-[#64748B]">
-                    R² = {data.validation?.interest_2f_ardl_oos_mape?.CA_R2?.toFixed(3) ?? '—'} CA /{' '}
-                    {data.validation?.interest_2f_ardl_oos_mape?.ON_R2?.toFixed(3) ?? '—'} ON (Prime + 5Y GoC Bond)
-                  </div>
-                </div>
-                <div className="bg-[#FAF8F5] border border-[#EDE6DE] rounded p-2.5">
-                  <div className="text-[10px] uppercase text-[#5B6B76] font-bold">Q1–Q3 Cash Receipts Nowcast</div>
-                  <div className="text-base font-display font-extrabold text-[#334B58]">
-                    {data.validation?.fcr_nowcast_oos_mape?.ON?.toFixed(2) ?? '—'}% ON /{' '}
-                    {data.validation?.fcr_nowcast_oos_mape?.CA?.toFixed(2) ?? '—'}% CA
-                  </div>
-                  <div className="text-[11px] text-[#64748B]">5Y median Q1–Q3 category share (Q4 FPPI applied to fall-crop commodity weights)</div>
-                </div>
-                <div className="bg-[#FAF8F5] border border-[#EDE6DE] rounded p-2.5">
-                  <div className="text-[10px] uppercase text-[#5B6B76] font-bold">Depreciation (5Y Median Drift)</div>
-                  <div className="text-base font-display font-extrabold text-[#334B58]">
-                    {data.validation?.depreciation_5y_drift_oos_mape?.CA?.toFixed(2) ?? '—'}% MAPE
-                  </div>
-                  <div className="text-[11px] text-[#64748B]">
-                    ON: {data.validation?.depreciation_5y_drift_oos_mape?.ON?.toFixed(2) ?? '—'}% MAPE (Provincial-Summed 5Y Drift)
-                  </div>
-                </div>
-                {data.validation?.nci_nowcast_oos && (
-                  <div className="bg-[#FAF8F5] border border-[#EDE6DE] rounded p-2.5">
-                    <div className="text-[10px] uppercase text-[#5B6B76] font-bold">Bottom-Line NCI &amp; RNI Nowcast</div>
-                    <div className="text-base font-display font-extrabold text-[#334B58]">
-                      {data.validation.nci_nowcast_oos.CA_mape_pct?.toFixed(2)}% CA /{' '}
-                      {data.validation.nci_nowcast_oos.ON_mape_pct?.toFixed(1)}% ON NCI
-                    </div>
-                    <div className="text-[11px] text-[#64748B]">
-                      CA MAE {formatCurrency(data.validation.nci_nowcast_oos.CA_mae_cad)} · RNI:{' '}
-                      {data.validation.rni_nowcast_oos?.CA_mape_pct?.toFixed(1)}% CA /{' '}
-                      {data.validation.rni_nowcast_oos?.ON_mape_pct?.toFixed(1)}% ON
-                    </div>
-                  </div>
-                )}
-                {data.validation?.multiyear_vecm_vs_legacy_oos?.by_geo?.CA?.h5 && (
-                  <div className="bg-[#FAF8F5] border border-[#EDE6DE] rounded p-2.5">
-                    <div className="text-[10px] uppercase text-[#5B6B76] font-bold">
-                      5-Yr VECM+DAR vs Legacy ({data.validation.multiyear_vecm_vs_legacy_oos.origins})
-                    </div>
-                    <div className="text-base font-display font-extrabold text-[#334B58]">
-                      −{data.validation.multiyear_vecm_vs_legacy_oos.by_geo.CA.h5.nci_mape_reduction_pct}% CA / −
-                      {data.validation.multiyear_vecm_vs_legacy_oos.by_geo.ON?.h5?.nci_mape_reduction_pct}% ON
-                    </div>
-                    <div className="text-[11px] text-[#64748B]">
-                      CA h=5 NCI: {data.validation.multiyear_vecm_vs_legacy_oos.by_geo.CA.h5.legacy_nci_mape_pct}% →{' '}
-                      {data.validation.multiyear_vecm_vs_legacy_oos.by_geo.CA.h5.vecm_nci_mape_pct}% (beats legacy h=1..5)
-                    </div>
-                  </div>
-                )}
-                {data.validation?.year_t1_fert_bridge_oos?.CA && (
-                  <div className="bg-[#FAF8F5] border border-[#EDE6DE] rounded p-2.5">
-                    <div className="text-[10px] uppercase text-[#5B6B76] font-bold">Year t+1 World Bank Fert Bridge</div>
-                    <div className="text-base font-display font-extrabold text-[#334B58]">
-                      −{data.validation.year_t1_fert_bridge_oos.CA.mae_reduction_pct}% CA / −
-                      {data.validation.year_t1_fert_bridge_oos.ON?.mae_reduction_pct}% ON MAE
-                    </div>
-                    <div className="text-[11px] text-[#64748B]">
-                      CA MAE {data.validation.year_t1_fert_bridge_oos.CA.bridge_mae_pp} pp vs{' '}
-                      {data.validation.year_t1_fert_bridge_oos.CA.median_mae_pp} pp trailing median
-                    </div>
-                  </div>
-                )}
-                {data.validation?.mc_pit_coverage_oos?.by_geo?.ON && (
-                  <div className="bg-[#FAF8F5] border border-[#EDE6DE] rounded p-2.5">
-                    <div className="text-[10px] uppercase text-[#5B6B76] font-bold">
-                      Monte Carlo PIT Coverage ({data.validation.mc_pit_coverage_oos.origins})
-                    </div>
-                    <div className="text-base font-display font-extrabold text-[#334B58]">
-                      {data.validation.mc_pit_coverage_oos.by_geo.ON.h1_p10_p90_pct}% ON /{' '}
-                      {data.validation.mc_pit_coverage_oos.by_geo.CA?.h3_p10_p90_pct}% CA
-                    </div>
-                    <div className="text-[11px] text-[#64748B]">
-                      Realized P10–P90 (80% target) · Nested OpEx audit:{' '}
-                      {data.validation.nested_opex_selection_oos?.CA?.fixed_spec_mape_pct}% fixed vs{' '}
-                      {data.validation.nested_opex_selection_oos?.CA?.nested_oos_mape_pct}% nested
-                    </div>
-                  </div>
-                )}
-              </div>
-              <ul className="space-y-1.5 text-[11px] text-[#5B6B76] pt-1">
-                {(data.disclosures || []).map((d: string, i: number) => (
-                  <li key={i} className="flex items-start gap-1.5">
-                    <AlertTriangle className="w-3.5 h-3.5 text-[#ECA842] shrink-0 mt-0.5" />
-                    <span>{d}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-
-            <div className="space-y-2.5">
-              <div className="font-display font-bold text-[#1A242B]">
-                Live {geoName} 2025 U.S. Domestic Exports by Clean HS Section (StatCan 12-10-0099-01)
-              </div>
-              <p className="text-[11px] text-[#5B6B76]">
-                Isolates seafood-free Section II (Vegetable products), Section III (Fats &amp; oils), and Section IV (Prepared food) directly from live StatCan WDS monthly data.
-              </p>
-              <div className="border border-[#EDE6DE] rounded-lg overflow-hidden">
-                <table className="w-full text-[11px]">
-                  <thead className="bg-[#334B58] text-white">
-                    <tr>
-                      <th className="text-left px-3 py-1.5">HS Section</th>
-                      <th className="text-right px-3 py-1.5">2025 U.S. Exports (CAD)</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#EDE6DE] tabular-nums">
-                    {(data.trade_context?.us_hs_2025 || []).map((t: any) => (
-                      <tr key={t.hs_section}>
-                        <td className="px-3 py-1.5 font-medium text-[#1A242B]">
-                          Section {t.hs_section} — {t.hs_label}
-                        </td>
-                        <td className="px-3 py-1.5 text-right font-bold text-[#334B58]">
-                          {formatCurrency(t.exports_2025_cad)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </div>
-        )}
-      </div>
+      <ForecastValidationDrawer
+        geoName={geoName}
+        data={data}
+        showValidation={showValidation}
+        onToggle={() => setShowValidation((s) => !s)}
+      />
     </div>
   );
 };

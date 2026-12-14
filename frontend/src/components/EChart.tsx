@@ -1,8 +1,8 @@
 import React, { useEffect, useRef } from 'react';
-import * as echarts from 'echarts';
+import { echarts, EChartsCoreOption } from '../utils/echartsSetup';
 
 interface EChartProps {
-  option: echarts.EChartsCoreOption;
+  option: EChartsCoreOption;
   height?: number | string;
   className?: string;
   onChartClick?: (params: any) => void;

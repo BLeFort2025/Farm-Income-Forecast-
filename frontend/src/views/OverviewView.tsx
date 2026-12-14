@@ -47,29 +47,40 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    const ctrl = new AbortController();
     setLoading(true);
-    if (!isSectorMode) {
-      apiGet('/api/overview', {
-        geo,
-        compare_geo: compareGeo || undefined,
-        year,
-        basis,
-        full_history: fullHistory,
+    const req = !isSectorMode
+      ? apiGet(
+          '/api/overview',
+          {
+            geo,
+            compare_geo: compareGeo || undefined,
+            year,
+            basis,
+            full_history: fullHistory,
+          },
+          ctrl.signal
+        ).then(setData)
+      : apiGet(
+          '/api/sector/overview',
+          {
+            geo,
+            sector_id: sector.id,
+            year,
+            estimate_type: estimateType,
+            basis,
+            include_legacy: includeLegacy,
+          },
+          ctrl.signal
+        ).then(setSectorData);
+    req
+      .catch((err) => {
+        if (err?.name !== 'AbortError') console.error(err);
       })
-        .then(setData)
-        .finally(() => setLoading(false));
-    } else {
-      apiGet('/api/sector/overview', {
-        geo,
-        sector_id: sector.id,
-        year,
-        estimate_type: estimateType,
-        basis,
-        include_legacy: includeLegacy,
-      })
-        .then(setSectorData)
-        .finally(() => setLoading(false));
-    }
+      .finally(() => {
+        if (!ctrl.signal.aborted) setLoading(false);
+      });
+    return () => ctrl.abort();
   }, [isSectorMode, geo, compareGeo, year, basis, fullHistory, sector.id, estimateType, includeLegacy]);
 
   // --- AGGREGATE MODE CHARTS ---

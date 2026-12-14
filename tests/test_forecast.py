@@ -710,3 +710,98 @@ def test_track_b_forecasting_rigor_and_zero_heuristic_gates():
     bs_on = client.get("/api/balance-sheet?geo=ON&year=2025").json()
     assert bs_on["history"][-1]["debt_to_asset"] > 5.0  # Percentage scale matching headline
 
+
+def test_track_c_performance_packaging_and_ofa_brand_gates():
+    """Track C gates: lossless DB compaction, shared connection pool, 10-prov CIMT tariffs, dynamic dates, OFA 6-colour & ECharts core."""
+    import hashlib
+    import re
+    from pathlib import Path
+
+    from backend.db import DB_PATH, get_db
+    from backend.forecast_engine import parameters as params_mod
+    from backend.routers import geography as geo_router
+    from backend.routers.forecast import get_cached_baseline
+
+    # Gate 1: Lossless DuckDB compaction (< 80 MiB), preserved StatCan NULL status rows, and SHA-256 checksum
+    assert DB_PATH.exists()
+    db_mib = DB_PATH.stat().st_size / (1024 * 1024)
+    assert db_mib < 80.0, f"Compacted DuckDB expected < 80 MiB, got {db_mib:.2f} MiB"
+
+    gz_path = DB_PATH.parent / f"{DB_PATH.name}.gz"
+    sha_path = DB_PATH.parent / f"{DB_PATH.name}.gz.sha256"
+    if gz_path.exists() and sha_path.exists():
+        expected_sha = sha_path.read_text(encoding="utf-8").strip().split()[0].lower()
+        actual_sha = hashlib.sha256(gz_path.read_bytes()).hexdigest().lower()
+        assert actual_sha == expected_sha, "farm_income.duckdb.gz SHA-256 mismatch!"
+
+    with get_db() as c1, get_db() as c2:
+        null_status_rows = c1.execute(
+            "SELECT COUNT(*) FROM farm_type_financials WHERE value_nominal IS NULL AND status IS NOT NULL"
+        ).fetchone()[0]
+        assert null_status_rows > 300_000, f"StatCan confidentiality rows lost: {null_status_rows}"
+
+        extra_ft_slices = c1.execute(
+            """
+            SELECT COUNT(*) FROM farm_type_financials
+            WHERE estimate_type NOT IN ('Average per farm', 'Total estimate')
+              AND NOT (estimate_type = 'Farms reporting' AND metric = 'Number of farms')
+            """
+        ).fetchone()[0]
+        assert extra_ft_slices == 0, f"Unused farm_type_financials slices remained: {extra_ft_slices}"
+
+        cimt_provs = c2.execute(
+            "SELECT COUNT(DISTINCT geo_code) FROM cimt_counter_tariff_imports_by_prov"
+        ).fetchone()[0]
+        assert cimt_provs == 11, f"Expected CA + 10 provinces in CIMT counter-tariff table, got {cimt_provs}"
+
+    # Gate 2: GeoJSON in-memory mtime cache works across repeated calls
+    r_geo_1 = client.get("/api/geo/ontario_cd")
+    r_geo_2 = client.get("/api/geo/ontario_cd")
+    assert r_geo_1.status_code == 200 and r_geo_2.status_code == 200
+    assert len(r_geo_1.json()["features"]) == len(r_geo_2.json()["features"]) > 40
+    assert "ontario_cd" in geo_router._GEOJSON_CACHE
+
+    # Gate 3: 10-Province CIMT counter-tariff weights & exact provincial additivity
+    base = get_cached_baseline()
+    ct_weights = base["empirical_params"]["counter_tariff_profile"]["line_exposure_weights"]
+    for g in ["CA", *params_mod.PROVINCES]:
+        assert g in ct_weights, f"Missing counter-tariff weights for {g}"
+        assert ct_weights[g]["Building & Fence Repairs"] > 0.0
+        assert ct_weights[g]["Machinery Repairs"] > 0.0
+        for zero_line in ("Fertilizer & Lime", "Commercial Seed", "Pesticides", "Vet & Breeding Fees"):
+            assert ct_weights[g][zero_line] == 0.0, f"{g} {zero_line} must have 0% direct counter-tariff"
+    # Verify province-specific differentiation (ON vs SK vs QC vs AB vs MB empirically distinct from CIMT)
+    assert len({round(ct_weights[p]["Machinery Repairs"], 5) for p in ("ON", "QC", "SK", "AB", "MB")}) >= 4
+
+    r_ct = client.post(
+        "/api/forecast/simulate",
+        json={"geo": "CA", "horizon": 5, "canada_counter_tariff_pct": 25.0, "include_mc": False},
+    ).json()
+    d_ca = r_ct["kpis"]["cum_nci_delta"]
+    sum_provs = sum(x["cum_nci_delta"] for x in r_ct["provincial_comparison"])
+    assert d_ca < -1e7
+    assert abs(d_ca - sum_provs) < 2.0, f"10-prov counter-tariff sum gap: {d_ca} vs {sum_provs}"
+
+    # Gate 4: Dynamic macro telemetry dates & MPR vintage exposed (no hardcoded Dec 2026 strings required)
+    rt = base["rate_path_telemetry"]
+    for k in ("policy_spot_date", "prime_spot_date", "bond5_spot_date", "mpr_vintage"):
+        assert rt.get(k), f"Missing dynamic rate_path_telemetry.{k}"
+
+    # Gate 5: Strict OFA 6-colour palette (zero off-brand green) & ECharts tree-shaking static gate
+    src_root = Path("frontend/src")
+    off_brand_hits = []
+    full_echarts_hits = []
+    for fpath in src_root.rglob("*.ts*"):
+        text = fpath.read_text(encoding="utf-8")
+        if re.search(r"2D6A4F|45,\s*106,\s*79", text, re.IGNORECASE):
+            off_brand_hits.append(str(fpath))
+        if re.search(r"^\s*import\s+.*from\s+['\"]echarts['\"]", text, re.MULTILINE):
+            full_echarts_hits.append(str(fpath))
+    assert not off_brand_hits, f"Off-brand green tokens found in: {off_brand_hits}"
+    assert not full_echarts_hits, f"Full 'echarts' monolith import found in: {full_echarts_hits}"
+
+    # Gate 6: Production requirements.txt excludes dev-only pytest
+    req_lines = [ln.strip().lower() for ln in Path("requirements.txt").read_text(encoding="utf-8").splitlines()]
+    assert not any(ln.startswith("pytest") for ln in req_lines), "pytest should live in requirements-dev.txt only"
+
+

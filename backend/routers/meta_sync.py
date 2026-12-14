@@ -11,7 +11,7 @@ from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Header, HTTPException, Query
 
-from backend.db import query_dicts, query_one
+from backend.db import close_shared_db, query_dicts, query_one
 from backend.routers.sector_lens import SECTOR_PROFILES
 from pipeline.sync import check_for_updates, run_sync
 
@@ -121,6 +121,7 @@ def check_updates(
 
 def _run_sync_worker(force: bool) -> None:
     try:
+        close_shared_db()
         res = run_sync(force=force, include_geo=False, verbose=False)
         _SYNC_STATE["last_result"] = res
         _SYNC_STATE["error"] = None

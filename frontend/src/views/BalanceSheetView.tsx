@@ -19,10 +19,17 @@ export const BalanceSheetView: React.FC<BalanceSheetViewProps> = ({ geo, geoName
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    const ctrl = new AbortController();
     setLoading(true);
-    apiGet('/api/balance-sheet', { geo, year, farm_type: sector.farm_type, basis })
+    apiGet('/api/balance-sheet', { geo, year, farm_type: sector.farm_type, basis }, ctrl.signal)
       .then(setData)
-      .finally(() => setLoading(false));
+      .catch((err) => {
+        if (err?.name !== 'AbortError') console.error(err);
+      })
+      .finally(() => {
+        if (!ctrl.signal.aborted) setLoading(false);
+      });
+    return () => ctrl.abort();
   }, [geo, year, sector.farm_type, basis]);
 
   const equityHistoryOption = useMemo(() => {

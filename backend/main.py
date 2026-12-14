@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -13,7 +14,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from backend.db import ensure_database_ready
+from backend.db import close_shared_db, ensure_database_ready
 from backend.routers import (
     export_forecast,
     farm_types_families,
@@ -29,8 +30,16 @@ from pipeline.config import DB_PATH
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    ensure_database_ready(DB_PATH)
+    ready = ensure_database_ready(DB_PATH)
+    if ready and os.environ.get("PREWARM_FORECAST_BASELINE", "true").strip().lower() not in ("0", "false", "no"):
+        def _warm() -> None:
+            try:
+                forecast.get_cached_baseline()
+            except Exception:
+                pass
+        threading.Thread(target=_warm, daemon=True, name="forecast-prewarm").start()
     yield
+    close_shared_db()
 
 
 app = FastAPI(

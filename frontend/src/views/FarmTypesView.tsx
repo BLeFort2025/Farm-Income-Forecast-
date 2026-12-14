@@ -44,17 +44,28 @@ export const FarmTypesView: React.FC<FarmTypesViewProps> = ({ geo, geoName, year
   const clampedYear = Math.max(2015, Math.min(2025, year));
 
   useEffect(() => {
+    const ctrl = new AbortController();
     setLoading(true);
-    apiGet('/api/farm-types', {
-      geo,
-      year: clampedYear,
-      revenue_class: revenueClass,
-      estimate_type: estimateType,
-      selected_farm_type: selectedFarmType,
-      basis,
-    })
+    apiGet(
+      '/api/farm-types',
+      {
+        geo,
+        year: clampedYear,
+        revenue_class: revenueClass,
+        estimate_type: estimateType,
+        selected_farm_type: selectedFarmType,
+        basis,
+      },
+      ctrl.signal
+    )
       .then(setData)
-      .finally(() => setLoading(false));
+      .catch((err) => {
+        if (err?.name !== 'AbortError') console.error(err);
+      })
+      .finally(() => {
+        if (!ctrl.signal.aborted) setLoading(false);
+      });
+    return () => ctrl.abort();
   }, [geo, clampedYear, revenueClass, estimateType, selectedFarmType, basis]);
 
   const comparisonOption = useMemo(() => {

@@ -302,6 +302,9 @@ def get_ontario_counties(
     }
 
 
+_GEOJSON_CACHE: dict[str, tuple[float, Any]] = {}
+
+
 @router.get("/geo/{layer}")
 def get_geojson(layer: str) -> JSONResponse:
     if layer not in ("provinces", "car", "cd", "ontario_cd"):
@@ -309,5 +312,11 @@ def get_geojson(layer: str) -> JSONResponse:
     path = GEO_DIR / f"{layer}.geojson"
     if not path.exists():
         raise HTTPException(status_code=404, detail=f"GeoJSON layer {layer} not generated yet")
-    data = json.loads(path.read_text(encoding="utf-8"))
+    mtime = path.stat().st_mtime
+    cached = _GEOJSON_CACHE.get(layer)
+    if cached is not None and cached[0] == mtime:
+        data = cached[1]
+    else:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        _GEOJSON_CACHE[layer] = (mtime, data)
     return JSONResponse(content=data, headers={"Cache-Control": "public, max-age=86400"})

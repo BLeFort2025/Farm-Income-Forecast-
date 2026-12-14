@@ -1,8 +1,9 @@
-"""Thread-safe DuckDB read connection manager & GitHub Releases auto-bootstrapper."""
+"""Thread-safe shared DuckDB read-only connection manager & verified GitHub Releases auto-bootstrapper."""
 
 from __future__ import annotations
 
 import gzip
+import hashlib
 import logging
 import os
 import shutil
@@ -18,14 +19,53 @@ from pipeline.config import DB_PATH
 
 logger = logging.getLogger(__name__)
 _BOOTSTRAP_LOCK = threading.Lock()
+_CON_LOCK = threading.Lock()
+_SHARED_CON: duckdb.DuckDBPyConnection | None = None
+_SHARED_KEY: tuple[str, float, int] | None = None
+
+
+def close_shared_db() -> None:
+    """Close the shared read-only DuckDB handle cleanly (used on app shutdown & before ETL swap)."""
+    global _SHARED_CON, _SHARED_KEY
+    with _CON_LOCK:
+        if _SHARED_CON is not None:
+            try:
+                _SHARED_CON.close()
+            except Exception:
+                pass
+            _SHARED_CON = None
+            _SHARED_KEY = None
+
+
+def _compute_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest().lower()
+
+
+def _resolve_expected_sha256(db_url: str, headers: dict[str, str]) -> str | None:
+    """Read expected SHA-256 from FARM_INCOME_DB_SHA256 env var or optional sibling .sha256 asset."""
+    env_hash = os.environ.get("FARM_INCOME_DB_SHA256", "").strip().lower()
+    if env_hash:
+        return env_hash.split()[0]
+    try:
+        resp = httpx.get(f"{db_url}.sha256", headers=headers, follow_redirects=True, timeout=15.0)
+        if resp.status_code == 200 and resp.text.strip():
+            token = resp.text.strip().split()[0].lower()
+            if len(token) == 64 and all(c in "0123456789abcdef" for c in token):
+                return token
+    except Exception:
+        pass
+    return None
 
 
 def ensure_database_ready(db_path: Path = DB_PATH) -> bool:
-    """Ensure local DuckDB database exists; if missing, auto-download from FARM_INCOME_DB_URL.
+    """Ensure local DuckDB database exists; if missing, auto-download & verify from FARM_INCOME_DB_URL.
 
     Supports both gzip-compressed GitHub Release assets (`*.duckdb.gz`) and raw `.duckdb` URLs,
-    following redirects automatically (including GitHub Releases CDN) with optional `GITHUB_TOKEN`
-    auth for private repositories.
+    verifying SHA-256 integrity whenever `FARM_INCOME_DB_SHA256` or a sibling `.sha256` file is published.
     """
     if db_path.exists() and db_path.stat().st_size > 1_000_000:
         return True
@@ -51,6 +91,7 @@ def ensure_database_ready(db_path: Path = DB_PATH) -> bool:
         if gh_token:
             headers["Authorization"] = f"Bearer {gh_token}"
 
+        expected_sha = _resolve_expected_sha256(db_url, headers)
         logger.info("Downloading DuckDB database from %s ...", db_url)
         try:
             with httpx.stream("GET", db_url, headers=headers, follow_redirects=True, timeout=300.0) as resp:
@@ -58,6 +99,15 @@ def ensure_database_ready(db_path: Path = DB_PATH) -> bool:
                 with open(tmp_download, "wb") as f_out:
                     for chunk in resp.iter_bytes(chunk_size=1024 * 1024):
                         f_out.write(chunk)
+
+            if expected_sha:
+                actual_sha = _compute_sha256(tmp_download)
+                if actual_sha != expected_sha:
+                    raise RuntimeError(
+                        f"Downloaded DuckDB archive failed SHA-256 integrity check: "
+                        f"expected {expected_sha}, got {actual_sha}."
+                    )
+                logger.info("Verified SHA-256 checksum for downloaded DuckDB archive (%s...).", actual_sha[:12])
 
             # Auto-detect gzip by magic bytes (1f 8b) or .gz suffix
             with open(tmp_download, "rb") as f_check:
@@ -70,7 +120,7 @@ def ensure_database_ready(db_path: Path = DB_PATH) -> bool:
                     shutil.copyfileobj(f_in, f_out, length=1024 * 1024)
                 tmp_download.unlink(missing_ok=True)
             else:
-                tmp_download.replace(tmp_db)
+                os.replace(tmp_download, tmp_db)
 
             # Verify valid DuckDB database before atomic swap
             con = duckdb.connect(str(tmp_db), read_only=True)
@@ -81,7 +131,8 @@ def ensure_database_ready(db_path: Path = DB_PATH) -> bool:
             finally:
                 con.close()
 
-            tmp_db.replace(db_path)
+            close_shared_db()
+            os.replace(tmp_db, db_path)
             logger.info(
                 "DuckDB database ready at %s (%.1f MB).",
                 db_path,
@@ -95,16 +146,40 @@ def ensure_database_ready(db_path: Path = DB_PATH) -> bool:
             raise
 
 
-@contextmanager
-def get_db() -> Iterator[duckdb.DuckDBPyConnection]:
-    """Open a fast read-only DuckDB connection per request (allows concurrent reads & clean swaps)."""
+def _get_shared_connection() -> duckdb.DuckDBPyConnection:
+    global _SHARED_CON, _SHARED_KEY
     if not DB_PATH.exists():
         ensure_database_ready(DB_PATH)
-    con = duckdb.connect(str(DB_PATH), read_only=True)
+    st = DB_PATH.stat()
+    key = (str(DB_PATH.resolve()), st.st_mtime, st.st_size)
+    with _CON_LOCK:
+        if _SHARED_CON is not None and _SHARED_KEY == key:
+            return _SHARED_CON
+        if _SHARED_CON is not None:
+            try:
+                _SHARED_CON.close()
+            except Exception:
+                pass
+        con = duckdb.connect(str(DB_PATH), read_only=True)
+        # Bound memory and threads cleanly for Render Free Tier (512 MB RAM)
+        mem_lim = os.environ.get("DUCKDB_MEMORY_LIMIT", "256MB").strip() or "256MB"
+        threads = int(os.environ.get("DUCKDB_THREADS", "2"))
+        con.execute(f"SET memory_limit='{mem_lim}'")
+        con.execute(f"SET threads={max(1, min(threads, 8))}")
+        _SHARED_CON = con
+        _SHARED_KEY = key
+        return _SHARED_CON
+
+
+@contextmanager
+def get_db() -> Iterator[duckdb.DuckDBPyConnection]:
+    """Yield an isolated per-request cursor from the shared read-only DuckDB handle."""
+    shared = _get_shared_connection()
+    cur = shared.cursor()
     try:
-        yield con
+        yield cur
     finally:
-        con.close()
+        cur.close()
 
 
 def query_dicts(sql: str, params: list[Any] | None = None) -> list[dict[str, Any]]:
